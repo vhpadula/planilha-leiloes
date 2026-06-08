@@ -286,6 +286,7 @@ class Orchestrator:
 
     async def run(self, *, batch: bool) -> RunReport:
         async with self._scraper:
+            self._complementer.set_context(self._scraper._context)
             try:
                 await self._store.reset_in_progress()
                 pending = await self._store.get_by_status("pendente")
