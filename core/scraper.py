@@ -35,8 +35,10 @@ BLOCK_MARKERS: tuple[str, ...] = (
     "verifique que voce e humano",
     "prove que você não é um robô",
     "you have been blocked",
+    "sorry, you have been blocked",
     "403 forbidden",
-    "cloudflare",
+    "cf-error-details",
+    "cloudflare ray id",
     "bot detection",
     "challenge-running",
 )
