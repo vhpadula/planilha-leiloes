@@ -105,8 +105,6 @@ class LeilaoData(BaseModel):
             if self.banco is not None:
                 raise ValueError("judicial must not have banco")
         else:
-            if not self.banco:
-                raise ValueError("extrajudicial requires banco")
             if self.processo is not None:
                 raise ValueError("extrajudicial must not have processo")
         return self

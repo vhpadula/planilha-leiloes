@@ -141,7 +141,7 @@ class Scraper:
             await page.goto(
                 url,
                 timeout=SCRAPE_TIMEOUT_S * 1000,
-                wait_until="load",
+                wait_until="networkidle",
             )
             html = await page.content()
 
