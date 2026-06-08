@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 *.pyo
 .env
+.env.local
 *.db
 leiloes_backup_*.xlsx
 .DS_Store

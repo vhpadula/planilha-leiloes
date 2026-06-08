@@ -112,11 +112,14 @@ class Orchestrator:
 
             if page_result.status == "blocked":
                 logger.warning("Blocked: %s reason=%s", job.url, page_result.block_reason)
+                await self._store.record_error(job.id, f"blocked: {page_result.block_reason}")
                 await self._store.set_status(job.id, "revisão")
                 return
 
             if page_result.status in ("timeout", "error"):
-                logger.warning("Scrape retries exhausted for %s", job.url)
+                reason = page_result.error or page_result.status
+                logger.warning("Scrape retries exhausted for %s: %s", job.url, reason)
+                await self._store.record_error(job.id, f"scrape failed: {reason}")
                 await self._store.set_status(job.id, "revisão")
                 return
 
@@ -209,8 +212,11 @@ class Orchestrator:
         batch_jobs: list[Job] = []
         for job, pr in scraped:
             if pr.status == "blocked":
+                await self._store.record_error(job.id, f"blocked: {pr.block_reason}")
                 await self._store.set_status(job.id, "revisão")
             elif pr.status in ("timeout", "error"):
+                reason = pr.error or pr.status
+                await self._store.record_error(job.id, f"scrape failed: {reason}")
                 await self._store.set_status(job.id, "revisão")
             else:
                 batch_items.append((job.url, pr.text))
@@ -239,12 +245,14 @@ class Orchestrator:
                     continue
                 try:
                     if ext_result.status == "failed":
+                        await self._store.record_error(job.id, f"extraction failed: {ext_result.error}")
                         await self._store.set_status(job.id, "revisão")
                         continue
 
                     try:
                         data = parse_and_validate(ext_result.raw_json)
-                    except LeilaoValidationError:
+                    except LeilaoValidationError as exc:
+                        await self._store.record_error(job.id, f"validation: {exc}")
                         await self._store.set_status(job.id, "revisão")
                         continue
 
@@ -277,33 +285,34 @@ class Orchestrator:
                     pbar.update(1)
 
     async def run(self, *, batch: bool) -> RunReport:
-        try:
-            await self._store.reset_in_progress()
-            pending = await self._store.get_by_status("pendente")
-            total = len(pending)
-
-            self._writer.open()
-
-            use_batch = batch and total > BATCH_THRESHOLD
-            if use_batch:
-                await self._run_batch(pending)
-            else:
-                await self._run_sync(pending)
-
-            summary = await self._store.summary()
-            return RunReport(
-                gravado=summary.get("gravado", 0),
-                revisao=summary.get("revisão", 0),
-                erro=summary.get("erro", 0),
-                total=total,
-            )
-        finally:
+        async with self._scraper:
             try:
-                self._writer.save()
-            except Exception:
-                pass
-            self._writer.close()
-            await self._store.close()
+                await self._store.reset_in_progress()
+                pending = await self._store.get_by_status("pendente")
+                total = len(pending)
+
+                self._writer.open()
+
+                use_batch = batch and total > BATCH_THRESHOLD
+                if use_batch:
+                    await self._run_batch(pending)
+                else:
+                    await self._run_sync(pending)
+
+                summary = await self._store.summary()
+                return RunReport(
+                    gravado=summary.get("gravado", 0),
+                    revisao=summary.get("revisão", 0),
+                    erro=summary.get("erro", 0),
+                    total=total,
+                )
+            finally:
+                try:
+                    self._writer.save()
+                except Exception:
+                    pass
+                self._writer.close()
+                await self._store.close()
 
     async def run_single(self, url: str) -> Job:
         await self._store.enqueue([url])
@@ -323,14 +332,15 @@ class Orchestrator:
             job = next((j for j in all_jobs if j.url == url), job)
 
         self._writer.open()
-        try:
-            await self._process_job(job)
-        finally:
+        async with self._scraper:
             try:
-                self._writer.save()
-            except Exception:
-                pass
-            self._writer.close()
+                await self._process_job(job)
+            finally:
+                try:
+                    self._writer.save()
+                except Exception:
+                    pass
+                self._writer.close()
 
         all_jobs = await self._store.all_jobs()
         return next((j for j in all_jobs if j.url == url), job)

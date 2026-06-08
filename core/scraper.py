@@ -1,16 +1,21 @@
 import asyncio
+import logging
 import random
 import re
 from dataclasses import dataclass
 from typing import Literal
 
+logger = logging.getLogger(__name__)
+
 from bs4 import BeautifulSoup
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 from playwright.async_api import async_playwright
+from playwright_stealth import stealth_async
 
 from config.settings import (
     DELAY_MAX_S,
     DELAY_MIN_S,
+    HEADLESS,
     LOCALE,
     SCRAPE_TIMEOUT_S,
     TIMEZONE_ID,
@@ -77,7 +82,8 @@ class Scraper:
         profile_dir = str(self._settings.browser_profile_dir)
         self._context = await self._playwright.chromium.launch_persistent_context(
             user_data_dir=profile_dir,
-            headless=True,
+            headless=HEADLESS,
+            channel="chrome",
             user_agent=USER_AGENT,
             viewport=VIEWPORT,
             locale=LOCALE,
@@ -99,10 +105,11 @@ class Scraper:
         page = None
         try:
             page = await self._context.new_page()
+            await stealth_async(page)
             await page.goto(
                 url,
                 timeout=SCRAPE_TIMEOUT_S * 1000,
-                wait_until="domcontentloaded",
+                wait_until="load",
             )
             html = await page.content()
 
@@ -120,6 +127,7 @@ class Scraper:
             return PageResult(url=url, text=None, status="timeout", error="navigation timed out")
 
         except Exception as exc:
+            logger.debug("fetch error for %s: %s", url, exc)
             return PageResult(url=url, text=None, status="error", error=str(exc))
 
         finally:

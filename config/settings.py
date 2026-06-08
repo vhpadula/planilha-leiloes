@@ -69,6 +69,7 @@ USER_AGENT: str = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/124.0.0.0 Safari/537.36"
 )
+HEADLESS: bool = False
 VIEWPORT: dict[str, int] = {"width": 1366, "height": 768}
 LOCALE: str = "pt-BR"
 TIMEZONE_ID: str = "America/Sao_Paulo"

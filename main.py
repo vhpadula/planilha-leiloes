@@ -4,6 +4,10 @@ import logging
 import sys
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from config.settings import ConfigError, Settings, load_settings
 from core.complement import Complementer
 from core.extractor import Extractor

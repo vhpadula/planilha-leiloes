@@ -1,17 +1,17 @@
 Você é um extrator de dados de leilões imobiliários brasileiros.
 Analise o conteúdo HTML da página abaixo e retorne SOMENTE um JSON válido,
-sem explicações, sem markdown, sem texto adicional.
+sem explicações, sem markdown, sem texto adicional. Não use blocos de código.
 
 Extraia exatamente estes campos:
-- tipo: "judicial" se houver nº de processo, "extrajudicial" se houver banco leiloador
+- tipo: "judicial" se houver número de processo judicial (ex: 0012345-67.2019.8.26.0100), "extrajudicial" se o leilão for promovido por um banco (alienação fiduciária). ATENÇÃO: "Execução Extrajudicial" é um tipo de ação judicial — se houver nº de processo, o tipo é "judicial".
 - endereco: logradouro e número apenas (sem cidade, sem bairro, sem CEP)
 - apartamento: número do apartamento ou unidade (null se casa/terreno)
 - bairro: nome do bairro (sem cidade)
 - area_util: número da área útil em m² (apenas o número)
 - matricula: número de matrícula do imóvel (null se não mencionado)
 - contribuinte: número do contribuinte/IPTU (null se não mencionado)
-- data_2a_praca: data da 2ª praça no formato YYYY-MM-DD (sem horário)
-- valor_2a_praca: valor da 2ª praça (apenas o número, sem R$ ou pontos de milhar)
+- data_2a_praca: data da 2ª praça no formato YYYY-MM-DD (sem horário). Se o leilão já encerrou e não há praça futura, retornar null.
+- valor_2a_praca: valor da 2ª praça (apenas o número, sem R$ ou pontos de milhar). Se não houver, retornar null.
 - processo: número do processo judicial (null se extrajudicial)
 - banco: banco leiloador (null se judicial)
 - confianca: objeto com a confiança de cada campo ("alta", "media" ou "baixa")

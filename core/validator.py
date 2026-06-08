@@ -40,8 +40,8 @@ class LeilaoData(BaseModel):
     area_util: float
     matricula: Optional[str] = None
     contribuinte: Optional[str] = None
-    data_2a_praca: date
-    valor_2a_praca: float
+    data_2a_praca: Optional[date] = None
+    valor_2a_praca: Optional[float] = None
     processo: Optional[str] = None
     banco: Optional[str] = None
     confianca: ConfiancaModel
@@ -57,18 +57,21 @@ class LeilaoData(BaseModel):
 
     @field_validator("area_util", "valor_2a_praca", mode="before")
     @classmethod
-    def _coerce_float(cls, v: object) -> float:
+    def _coerce_float(cls, v: object) -> Optional[float]:
+        if v is None:
+            return None
         if isinstance(v, (int, float)):
             return float(v)
         if isinstance(v, str):
             s = re.sub(r"[R$\s]", "", v).strip()
+            if not s or s.lower() in _NULL_SENTINELS:
+                return None
             # BR format: has both dot (thousands) and comma (decimal) → 1.234,56
             if "," in s and "." in s:
                 s = s.replace(".", "").replace(",", ".")
             # BR format: only comma as decimal separator → 67,5
             elif "," in s and "." not in s:
                 s = s.replace(",", ".")
-            # English/ISO format: only dot as decimal separator → 67.5 (leave as-is)
             try:
                 return float(s)
             except ValueError:
@@ -77,7 +80,9 @@ class LeilaoData(BaseModel):
 
     @field_validator("data_2a_praca", mode="before")
     @classmethod
-    def _coerce_date(cls, v: object) -> date:
+    def _coerce_date(cls, v: object) -> Optional[date]:
+        if v is None:
+            return None
         if isinstance(v, date):
             return v
         if isinstance(v, str):
