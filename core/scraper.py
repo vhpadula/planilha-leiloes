@@ -89,12 +89,19 @@ class Scraper:
         profile_name = profile_path.name
         # Chrome stores profiles as subfolders of "User Data" (e.g. "Default", "Profile 1").
         # Playwright needs the parent as user_data_dir and the subfolder via --profile-directory.
+        _suppress_dialogs = [
+            "--disable-extensions",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-default-apps",
+            "--disable-sync",
+        ]
         if profile_name == "Default" or profile_name.startswith("Profile "):
             user_data_dir = str(profile_path.parent)
-            extra_args = [f"--profile-directory={profile_name}"]
+            extra_args = [f"--profile-directory={profile_name}", *_suppress_dialogs]
         else:
             user_data_dir = str(profile_path)
-            extra_args = []
+            extra_args = _suppress_dialogs
         self._context = await self._playwright.chromium.launch_persistent_context(
             user_data_dir=user_data_dir,
             args=extra_args,
