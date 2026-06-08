@@ -60,6 +60,14 @@ def clean_html(html: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _is_cf_challenge(html: str) -> bool:
+    """True when Cloudflare is still running its JS challenge (not yet redirected)."""
+    lower = html.lower()
+    return "challenge-running" in lower or "cf-challenge-running" in lower or (
+        "just a moment" in lower and "cloudflare" in lower
+    )
+
+
 def detect_block(html: str, text: str) -> str | None:
     """Return a block_reason string if CAPTCHA/access-denied markers are found, else None."""
     combined = (html + " " + text).lower()
@@ -125,6 +133,15 @@ class Scraper:
                 wait_until="load",
             )
             html = await page.content()
+
+            # Cloudflare JS challenges auto-redirect after a few seconds.
+            # Poll until the challenge clears or we give up.
+            if _is_cf_challenge(html):
+                for _ in range(6):
+                    await page.wait_for_timeout(3000)
+                    html = await page.content()
+                    if not _is_cf_challenge(html):
+                        break
 
             if not html or not html.strip():
                 return PageResult(url=url, text=None, status="error", error="empty body")
