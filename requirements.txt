@@ -1,0 +1,9 @@
+anthropic
+playwright
+beautifulsoup4
+openpyxl
+aiosqlite
+tqdm
+python-dateutil
+pydantic
+pytest
