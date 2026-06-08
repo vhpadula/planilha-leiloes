@@ -10,8 +10,8 @@ Extraia exatamente estes campos:
 - area_util: número da área útil em m² (apenas o número)
 - matricula: número de matrícula do imóvel (null se não mencionado)
 - contribuinte: número do contribuinte/IPTU (null se não mencionado)
-- data_2a_praca: data da 2ª praça no formato YYYY-MM-DD (sem horário). Se o leilão já encerrou e não há praça futura, retornar null.
-- valor_2a_praca: valor da 2ª praça (apenas o número, sem R$ ou pontos de milhar). Se não houver, retornar null.
+- data_2a_praca: data de abertura da 2ª praça no formato YYYY-MM-DD (sem horário). Extrair mesmo que a data já tenha passado. Null apenas se não aparecer na página.
+- valor_2a_praca: valor da 2ª praça (apenas o número, sem R$ ou pontos de milhar). Extrair mesmo que o leilão já tenha encerrado. Null apenas se não aparecer na página.
 - processo: número do processo judicial (null se extrajudicial)
 - banco: banco leiloador (null se judicial)
 - confianca: objeto com a confiança de cada campo ("alta", "media" ou "baixa")
