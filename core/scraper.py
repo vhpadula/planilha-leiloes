@@ -77,9 +77,19 @@ class Scraper:
 
     async def __aenter__(self) -> "Scraper":
         self._playwright = await async_playwright().start()
-        profile_dir = str(self._settings.browser_profile_dir)
+        profile_path = self._settings.browser_profile_dir
+        profile_name = profile_path.name
+        # Chrome stores profiles as subfolders of "User Data" (e.g. "Default", "Profile 1").
+        # Playwright needs the parent as user_data_dir and the subfolder via --profile-directory.
+        if profile_name == "Default" or profile_name.startswith("Profile "):
+            user_data_dir = str(profile_path.parent)
+            extra_args = [f"--profile-directory={profile_name}"]
+        else:
+            user_data_dir = str(profile_path)
+            extra_args = []
         self._context = await self._playwright.chromium.launch_persistent_context(
-            user_data_dir=profile_dir,
+            user_data_dir=user_data_dir,
+            args=extra_args,
             headless=HEADLESS,
             channel="chrome",
             user_agent=USER_AGENT,
