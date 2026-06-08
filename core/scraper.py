@@ -112,6 +112,7 @@ class Scraper:
             viewport=VIEWPORT,
             locale=LOCALE,
             timezone_id=TIMEZONE_ID,
+            timeout=30000,
         )
         return self
 
