@@ -105,6 +105,7 @@ class Scraper:
         self._context = await self._playwright.chromium.launch_persistent_context(
             user_data_dir=user_data_dir,
             args=extra_args,
+            ignore_default_args=["--enable-automation"],
             headless=HEADLESS,
             channel="chrome",
             user_agent=USER_AGENT,
