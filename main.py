@@ -21,8 +21,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
     sub.required = True
 
-    q = sub.add_parser("queue", help="Load links into the queue from a file")
-    q.add_argument("--links", required=True, metavar="FILE", help="File with one URL per line")
+    q = sub.add_parser("queue", help="Load links into the queue")
+    q.add_argument("--links", metavar="FILE", help="File with one URL per line (default: read from PLANILHA_PATH)")
 
     r = sub.add_parser("run", help="Process pending jobs")
     mode = r.add_mutually_exclusive_group(required=True)
@@ -34,11 +34,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def cmd_queue(orch: Orchestrator, links: Path) -> int:
-    if not links.exists():
-        print(f"Error: links file not found: {links}", file=sys.stderr)
-        return 1
-    report: EnqueueReport = await orch.build_queue_from_file(links)
+async def cmd_queue(orch: Orchestrator, links: Path | None) -> int:
+    if links is not None:
+        if not links.exists():
+            print(f"Error: links file not found: {links}", file=sys.stderr)
+            return 1
+        report: EnqueueReport = await orch.build_queue_from_file(links)
+    else:
+        report = await orch.build_queue_from_spreadsheet()
     print(f"Queue updated: {report.added} added, {report.skipped} already present")
     return 0
 
@@ -101,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         await store.init()
         try:
             if args.command == "queue":
-                return await cmd_queue(orch, Path(args.links))
+                return await cmd_queue(orch, Path(args.links) if args.links else None)
             elif args.command == "run":
                 return await cmd_run(orch, batch=args.batch, url=args.url)
             else:  # status
