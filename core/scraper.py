@@ -10,8 +10,6 @@ logger = logging.getLogger(__name__)
 from bs4 import BeautifulSoup
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 from playwright.async_api import async_playwright
-from playwright_stealth import stealth_async
-
 from config.settings import (
     DELAY_MAX_S,
     DELAY_MIN_S,
@@ -105,7 +103,12 @@ class Scraper:
         page = None
         try:
             page = await self._context.new_page()
-            await stealth_async(page)
+            await page.add_init_script("""
+                Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+                Object.defineProperty(navigator, 'plugins', {get: () => [1,2,3,4,5]});
+                Object.defineProperty(navigator, 'languages', {get: () => ['pt-BR','pt','en-US','en']});
+                window.chrome = {runtime: {}};
+            """)
             await page.goto(
                 url,
                 timeout=SCRAPE_TIMEOUT_S * 1000,

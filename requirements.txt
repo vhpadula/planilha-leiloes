@@ -1,7 +1,6 @@
 anthropic
 python-dotenv
 playwright
-playwright-stealth
 beautifulsoup4
 openpyxl
 aiosqlite
