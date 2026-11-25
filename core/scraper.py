@@ -265,8 +265,17 @@ def _is_cf_challenge(html: str) -> bool:
     ))
 
 
+BLOCK_PAGE_MAX_TEXT = 1500  # block/challenge pages are short; real lot pages are not
+
+
 def detect_block(html: str, text: str) -> str | None:
-    """Return a block_reason string if CAPTCHA/access-denied markers are found, else None."""
+    """Return a block_reason if this looks like a CAPTCHA/access-denied page, else None.
+
+    Markers only count on short pages: many normal auction pages embed an invisible
+    reCAPTCHA for their login/bid forms, so "captcha" in the HTML alone means nothing.
+    """
+    if visible_text_len(text) >= BLOCK_PAGE_MAX_TEXT:
+        return None
     combined = (html + " " + text).lower()
     for marker in BLOCK_MARKERS:
         if marker in combined:
@@ -352,6 +361,10 @@ class Scraper:
                     if not _is_cf_challenge(html):
                         html = await wait_until_ready(page)
                         break
+                else:
+                    return PageResult(
+                        url=url, text=None, status="blocked", block_reason="cloudflare challenge"
+                    )
 
             if not html or not html.strip():
                 return PageResult(url=url, text=None, status="error", error="empty body")

@@ -495,3 +495,30 @@ class TestCloudflareChallenge:
     def test_normal_page_with_cloudflare_cdn_is_not_challenge(self):
         from core.scraper import _is_cf_challenge
         assert not _is_cf_challenge("<p>Lote 1</p><script src='https://cdnjs.cloudflare.com/x.js'></script>")
+
+
+class TestDetectBlockOnlyShortPages:
+    def test_full_page_with_recaptcha_script_is_not_blocked(self):
+        from core.scraper import clean_html, detect_block
+        body = "<p>" + ("Lote 1 Apartamento Rua A, 100 Processo 0001234-56.2024.8.26.0100. " * 40) + "</p>"
+        html = f"<html><body>{body}<div class='g-recaptcha'></div><script src='https://www.google.com/recaptcha/api.js'></script></body></html>"
+        assert detect_block(html, clean_html(html)) is None
+
+    def test_short_captcha_page_is_blocked(self):
+        from core.scraper import clean_html, detect_block
+        html = "<html><body><h1>Verifique que você é humano</h1><div class='g-recaptcha'></div></body></html>"
+        assert detect_block(html, clean_html(html)) is not None
+
+
+@pytest.mark.asyncio
+class TestCloudflareNeverClears:
+    async def test_stuck_challenge_is_blocked_not_ok(self, scraper_with_context):
+        html = ("<html><head><title>Um momento…</title></head><body>Executando verificação de segurança. "
+                + "Este site utiliza um serviço de segurança para proteção contra bots maliciosos. " * 5
+                + "Desempenho e segurança da Cloudflare</body></html>")
+        page = make_page_mock(html)
+        scraper_with_context._context = make_mock_context(page)
+        with patch("core.scraper.asyncio.sleep", new_callable=AsyncMock):
+            r = await scraper_with_context.fetch("http://example.com/oferta/4643488")
+        assert r.status == "blocked"
+        assert r.block_reason == "cloudflare challenge"

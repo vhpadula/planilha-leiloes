@@ -25,6 +25,16 @@ from db.state import clean_url, EnqueueReport, Job, JobStore
 logger = logging.getLogger(__name__)
 
 
+def validation_reason(raw_json: str | None, exc: Exception) -> str:
+    """Short, readable reason for a failed extraction."""
+    from core.validator import try_parse_json
+
+    obj = try_parse_json(raw_json or "") or {}
+    if not any(obj.get(k) for k in ("tipo", "endereco", "bairro")):
+        return "no property data in page (see .cache/pages/)"
+    return f"validation: {exc}"
+
+
 @dataclass
 class RunReport:
     gravado: int
@@ -100,6 +110,20 @@ class Orchestrator:
                 await asyncio.sleep(delay)
         return last  # type: ignore[return-value]
 
+    # ---- Diagnostics ----
+
+    def _save_page(self, job: Job, text: str | None, raw_json: str | None) -> None:
+        """Keep what Claude saw for a failed extraction, for inspection. Never raises."""
+        try:
+            folder = Path(self._settings.db_path).parent / ".cache" / "pages"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{job.id}.txt").write_text(
+                f"URL: {job.url}\n\n=== Claude JSON ===\n{raw_json}\n\n=== Page text ===\n{text or ''}",
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            logger.debug("could not save page for job %s: %s", job.id, exc)
+
     # ---- Per-job pipeline ----
 
     async def _process_job(self, job: Job) -> None:
@@ -135,6 +159,8 @@ class Orchestrator:
 
             if ext_result.status == "failed":
                 logger.warning("Extraction failed %s: %s", job.url, ext_result.error)
+                self._save_page(job, page_result.text, ext_result.raw_json)
+                await self._store.record_error(job.id, f"extraction failed: {ext_result.error}")
                 await self._store.set_status(job.id, "revisão")
                 return
 
@@ -143,6 +169,8 @@ class Orchestrator:
                 data = parse_and_validate(ext_result.raw_json)
             except LeilaoValidationError as exc:
                 logger.warning("Validation error %s: %s", job.url, exc)
+                self._save_page(job, page_result.text, ext_result.raw_json)
+                await self._store.record_error(job.id, validation_reason(ext_result.raw_json, exc))
                 await self._store.set_status(job.id, "revisão")
                 return
 
@@ -246,6 +274,7 @@ class Orchestrator:
 
         # Phase 3: validate + complement + write each result as it arrives
         url_to_job = {j.url: j for j in batch_jobs}
+        url_to_text = dict(batch_items)
         with tqdm(
             total=len(extraction_results), desc="Finalizando (batch)", unit="leilão"
         ) as pbar:
@@ -256,6 +285,7 @@ class Orchestrator:
                     continue
                 try:
                     if ext_result.status == "failed":
+                        self._save_page(job, url_to_text.get(job.url), ext_result.raw_json)
                         await self._store.record_error(job.id, f"extraction failed: {ext_result.error}")
                         await self._store.set_status(job.id, "revisão")
                         continue
@@ -263,7 +293,8 @@ class Orchestrator:
                     try:
                         data = parse_and_validate(ext_result.raw_json)
                     except LeilaoValidationError as exc:
-                        await self._store.record_error(job.id, f"validation: {exc}")
+                        self._save_page(job, url_to_text.get(job.url), ext_result.raw_json)
+                        await self._store.record_error(job.id, validation_reason(ext_result.raw_json, exc))
                         await self._store.set_status(job.id, "revisão")
                         continue
 
