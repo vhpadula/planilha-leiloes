@@ -4,13 +4,31 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from config.settings import CLAUDE_MODEL, EXTRACT_TEMPERATURE, Settings
+from config.settings import CLAUDE_MODEL, EXTRACT_EFFORT, EXTRACT_MAX_TOKENS, Settings
 from core.validator import try_parse_json
 
 logger = logging.getLogger(__name__)
 
 PROMPT_PATH = Path(__file__).parent.parent / "prompts" / "extractor.txt"
 MAX_PAGE_CHARS: int = 100_000
+
+
+def request_params(messages: list[dict]) -> dict:
+    """Messages API params shared by the sync and batch paths."""
+    return {
+        "model": CLAUDE_MODEL,
+        "max_tokens": EXTRACT_MAX_TOKENS,
+        "output_config": {"effort": EXTRACT_EFFORT},
+        "messages": messages,
+    }
+
+
+def response_text(content) -> str:
+    """Text of the first text block. With thinking on, content[0] is usually a thinking block."""
+    for block in content or []:
+        if getattr(block, "type", None) == "text":
+            return block.text
+    return ""
 
 
 @dataclass
@@ -58,28 +76,19 @@ class Extractor:
         messages = self.build_messages(page_text)
 
         try:
-            response = await self._client.messages.create(
-                model=CLAUDE_MODEL,
-                max_tokens=1024,
-                temperature=EXTRACT_TEMPERATURE,
-                messages=messages,
-            )
-            raw: str = response.content[0].text
+            response = await self._client.messages.create(**request_params(messages))
+            raw: str = response_text(response.content)
         except Exception as exc:
             return ExtractionResult(url=url, raw_json=None, status="failed", error=str(exc))
 
         if try_parse_json(raw) is not None:
             return ExtractionResult(url=url, raw_json=raw, status="ok")
 
-        logger.warning("Non-JSON output for %s, retrying once at temperature=0", url)
+        logger.warning("Non-JSON output for %s (stop_reason=%s), retrying once",
+                       url, getattr(response, "stop_reason", None))
         try:
-            response = await self._client.messages.create(
-                model=CLAUDE_MODEL,
-                max_tokens=1024,
-                temperature=0.0,
-                messages=messages,
-            )
-            raw = response.content[0].text
+            response = await self._client.messages.create(**request_params(messages))
+            raw = response_text(response.content)
         except Exception as exc:
             return ExtractionResult(url=url, raw_json=None, status="failed", error=str(exc))
 
@@ -103,12 +112,7 @@ class Extractor:
             requests.append(
                 {
                     "custom_id": custom_id,
-                    "params": {
-                        "model": CLAUDE_MODEL,
-                        "max_tokens": 1024,
-                        "temperature": EXTRACT_TEMPERATURE,
-                        "messages": messages,
-                    },
+                    "params": request_params(messages),
                 }
             )
         batch = await self._client.messages.batches.create(requests=requests)
@@ -129,7 +133,7 @@ class Extractor:
         async for item in decoder:
             url = self._custom_id_to_url.get(item.custom_id, item.custom_id)
             if item.result.type == "succeeded":
-                raw = item.result.message.content[0].text
+                raw = response_text(item.result.message.content)
                 results.append(ExtractionResult(url=url, raw_json=raw, status="ok"))
             else:
                 error = str(getattr(item.result, "error", "batch entry failed"))
