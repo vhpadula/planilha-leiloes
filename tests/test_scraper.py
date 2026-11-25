@@ -282,3 +282,103 @@ class TestScraperFetch:
 
         assert page.goto.call_count == 1
         assert result.status == "blocked"
+
+
+class TestCleanHtmlKeepsSellerHints:
+    def test_title_and_logo_alt_are_kept(self) -> None:
+        html = (
+            "<html><head><title>Apartamento | Frazão Leilões</title></head><body>"
+            "<p>Lote 1</p><img alt='Logo Itaú Unibanco' src='x.jpg'>"
+            "<img alt='Logo Itaú Unibanco' src='y.jpg'><img alt='' src='z.jpg'></body></html>"
+        )
+        text = clean_html(html)
+        assert text.startswith("[Título da página] Apartamento | Frazão Leilões")
+        assert "Lote 1" in text
+        assert text.count("Logo Itaú Unibanco") == 1
+        assert "[Imagens da página] Logo Itaú Unibanco" in text
+
+    def test_no_title_no_images_is_plain_text(self) -> None:
+        assert clean_html("<html><body><p>Só texto</p></body></html>") == "Só texto"
+
+
+def _tiny_pdf(text: str) -> bytes:
+    """Minimal one-page PDF with a single line of Helvetica text."""
+    stream = f"BT /F1 12 Tf 50 750 Td ({text}) Tj ET".encode("latin-1")
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return out
+
+
+class TestEditalHelpers:
+    def test_find_pdf_links_edital_first_and_dedup(self) -> None:
+        from core.scraper import find_pdf_links
+        html = (
+            "<a href='/file/127881.pdf'>Matrícula.pdf</a>"
+            "<a href='/preview/abc.pdf'>Visualizar</a><a href='/download/abc.pdf'>Baixar</a>"
+            "<a href='https://cdn.x.com/file/127880.pdf'>Edital.pdf</a>"
+            "<a href='/lote/2'>Outro lote</a>"
+        )
+        links = find_pdf_links(html, "https://leilao.example.com/lote/1")
+        assert links[0] == ("Edital.pdf", "https://cdn.x.com/file/127880.pdf")
+        urls = [u for _, u in links]
+        assert "https://leilao.example.com/file/127881.pdf" in urls
+        assert sum("abc.pdf" in u for u in urls) == 1      # preview/download collapsed
+        assert all("/lote/2" not in u for u in urls)
+
+    def test_pdf_text_reads_text(self) -> None:
+        from core.scraper import pdf_text
+        assert "EDITAL DE LEILAO" in pdf_text(_tiny_pdf("EDITAL DE LEILAO credor ITAU UNIBANCO S/A"))
+
+    def test_pdf_text_garbage_is_empty(self) -> None:
+        from core.scraper import pdf_text
+        assert pdf_text(b"not a pdf") == ""
+
+    def test_is_edital(self) -> None:
+        from core.scraper import is_edital
+        assert is_edital("Edital.pdf", "https://x/1.pdf", "")
+        assert is_edital("Visualizar", "https://x/abc.pdf", "EDITAL DE LEILAO DE ALIENACAO FIDUCIARIA")
+        assert not is_edital("Visualizar", "https://x/abc.pdf", "O Oficial de Registro de Imoveis certifica")
+
+
+@pytest.mark.asyncio
+class TestFetchEditalText:
+    async def test_downloads_only_editais(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+        from core.scraper import fetch_edital_text
+        pdfs = {
+            "https://l.example/matricula.pdf": _tiny_pdf("Oficial de Registro de Imoveis"),
+            "https://l.example/abc.pdf": _tiny_pdf("EDITAL DE LEILAO credor ITAU UNIBANCO"),
+        }
+
+        async def get(url, **_):
+            resp = MagicMock(ok=url in pdfs)
+            resp.body = AsyncMock(return_value=pdfs.get(url, b""))
+            return resp
+
+        ctx = MagicMock()
+        ctx.request.get = AsyncMock(side_effect=get)
+        html = "<a href='/matricula.pdf'>Matrícula</a><a href='/abc.pdf'>Visualizar</a>"
+        text = await fetch_edital_text(ctx, html, "https://l.example/lote/1")
+        assert "ITAU UNIBANCO" in text
+        assert "Registro de Imoveis" not in text
+
+    async def test_download_errors_never_raise(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+        from core.scraper import fetch_edital_text
+        ctx = MagicMock()
+        ctx.request.get = AsyncMock(side_effect=RuntimeError("net down"))
+        assert await fetch_edital_text(ctx, "<a href='/Edital.pdf'>Edital</a>", "https://l.example/") == ""

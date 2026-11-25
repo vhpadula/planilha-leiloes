@@ -1,11 +1,14 @@
 import asyncio
+import io
 import logging
 import random
 import re
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urljoin
 
 logger = logging.getLogger(__name__)
+logging.getLogger("pypdf").setLevel(logging.ERROR)  # font-encoding warnings are noise
 
 from bs4 import BeautifulSoup
 from playwright.async_api import TimeoutError as PlaywrightTimeout
@@ -53,13 +56,109 @@ class PageResult:
     error: str | None = None
 
 
+def _image_labels(soup: BeautifulSoup) -> list[str]:
+    """Unique alt/title texts of images — seller logos (e.g. 'Logo Itaú Unibanco') live here."""
+    seen: list[str] = []
+    for img in soup.find_all("img"):
+        for attr in ("alt", "title"):
+            label = re.sub(r"\s+", " ", str(img.get(attr) or "")).strip()
+            if 2 < len(label) <= 80 and label not in seen:
+                seen.append(label)
+    return seen
+
+
 def clean_html(html: str) -> str:
-    """Strip script/style/nav/footer noise from HTML and collapse whitespace."""
+    """Strip script/style/nav/footer noise from HTML and collapse whitespace.
+
+    The page title and image labels are kept (prefixed) because auction sites often
+    name the selling bank only there.
+    """
     soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    images = _image_labels(soup)
     for tag in soup(["script", "style", "nav", "footer", "head"]):
         tag.decompose()
-    text = soup.get_text(separator=" ")
-    return re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+", " ", soup.get_text(separator=" ")).strip()
+    parts = []
+    if title:
+        parts.append(f"[Título da página] {title}")
+    parts.append(text)
+    if images:
+        parts.append("[Imagens da página] " + "; ".join(images))
+    return "\n".join(parts)
+
+
+# ---- Edital PDFs (seller bank, praça dates/values often only live there) ----
+
+EDITAL_MAX_PDFS = 3          # PDFs inspected per page
+EDITAL_MAX_PAGES = 4         # pages read per PDF
+EDITAL_MAX_CHARS = 15_000    # edital text appended to the page text
+EDITAL_MAX_BYTES = 15_000_000
+EDITAL_TIMEOUT_S = 20
+
+
+def find_pdf_links(html: str, base_url: str) -> list[tuple[str, str]]:
+    """(label, absolute url) of PDF links; links labelled 'edital' first, deduplicated.
+
+    Download/preview pairs pointing at the same file id are collapsed.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    found: list[tuple[str, str]] = []
+    seen_ids: set[str] = set()
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        label = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
+        if ".pdf" not in href.lower() and "edital" not in (href + label).lower():
+            continue
+        url = urljoin(base_url, href)
+        file_id = url.rsplit("/", 1)[-1].split("?")[0].lower()
+        if file_id in seen_ids:
+            continue
+        seen_ids.add(file_id)
+        found.append((label, url))
+    found.sort(key=lambda lu: "edital" not in (lu[0] + lu[1]).lower())
+    return found
+
+
+def pdf_text(data: bytes, max_pages: int = EDITAL_MAX_PAGES) -> str:
+    """Text of the first pages of a PDF ('' if unreadable or scanned)."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        pages = [(pg.extract_text() or "") for pg in reader.pages[:max_pages]]
+    except Exception as exc:
+        logger.debug("PDF unreadable: %s", exc)
+        return ""
+    return re.sub(r"\s+", " ", " ".join(pages)).strip()
+
+
+def is_edital(label: str, url: str, text: str) -> bool:
+    if "edital" in (label + url).lower():
+        return True
+    return "edital" in text[:1500].lower()
+
+
+async def fetch_edital_text(context, html: str, page_url: str) -> str:
+    """Download linked PDFs and return the text of those that are editais. Never raises."""
+    chunks: list[str] = []
+    for label, url in find_pdf_links(html, page_url)[:EDITAL_MAX_PDFS]:
+        try:
+            resp = await context.request.get(url, timeout=EDITAL_TIMEOUT_S * 1000)
+            if not resp.ok:
+                continue
+            body = await resp.body()
+            if len(body) > EDITAL_MAX_BYTES or not body.startswith(b"%PDF"):
+                continue
+            text = pdf_text(body)
+        except Exception as exc:
+            logger.debug("edital download failed %s: %s", url, exc)
+            continue
+        if text and is_edital(label, url, text):
+            chunks.append(text)
+        if sum(len(c) for c in chunks) >= EDITAL_MAX_CHARS:
+            break
+    return " ".join(chunks)[:EDITAL_MAX_CHARS]
 
 
 def _is_cf_challenge(html: str) -> bool:
@@ -161,6 +260,10 @@ class Scraper:
             block_reason = detect_block(html, text)
             if block_reason:
                 return PageResult(url=url, text=None, status="blocked", block_reason=block_reason)
+
+            edital = await fetch_edital_text(self._context, html, page.url or url)
+            if edital:
+                text = f"{text}\n[Texto do edital (PDF)] {edital}"
 
             return PageResult(url=url, text=text, status="ok")
 
