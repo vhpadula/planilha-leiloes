@@ -155,7 +155,7 @@ class Orchestrator:
             try:
                 async with self._write_lock:
                     result = self._writer.write_imovel(data, complement, job.url)
-                await self._store.set_col_idx(job.id, result.col_idx)
+                await self._store.set_col_idx(job.id, result.col_idx, result.aba)
                 await self._store.set_status(job.id, "gravado")
             except (CellOccupied, StructureMismatch, OSError) as exc:
                 logger.error("Write failed for %s: %s", job.url, exc)
@@ -270,7 +270,7 @@ class Orchestrator:
                     try:
                         async with self._write_lock:
                             result = self._writer.write_imovel(data, complement, job.url)
-                        await self._store.set_col_idx(job.id, result.col_idx)
+                        await self._store.set_col_idx(job.id, result.col_idx, result.aba)
                         await self._store.set_status(job.id, "gravado")
                     except Exception as exc:
                         await self._store.record_error(job.id, str(exc))

@@ -170,11 +170,12 @@ class JobStore:
         if cursor.rowcount == 0:
             raise KeyError(f"No job with id={job_id}")
 
-    async def set_col_idx(self, job_id: int, col_idx: int) -> None:
+    async def set_col_idx(self, job_id: int, col_idx: int, aba: str | None = None) -> None:
         conn = self._require()
         cursor = await conn.execute(
-            "UPDATE jobs SET col_idx = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (col_idx, job_id),
+            "UPDATE jobs SET col_idx = ?, aba = COALESCE(?, aba), "
+            "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (col_idx, aba, job_id),
         )
         await conn.commit()
         if cursor.rowcount == 0:
