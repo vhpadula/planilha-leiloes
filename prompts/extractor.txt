@@ -7,7 +7,7 @@ Extraia exatamente estes campos:
 - endereco: logradouro e número apenas (sem cidade, sem bairro, sem CEP)
 - apartamento: número do apartamento ou unidade (null se casa/terreno)
 - bairro: nome do bairro (sem cidade)
-- area_util: número da área útil em m² (apenas o número)
+- area_util: área útil em m² (apenas o número). Se não houver área útil, use a área privativa; se não houver, a área construída (nesses casos confianca "media"). NUNCA use área do terreno nem área total/comum. Null se só houver área do terreno (ex.: terreno ou casa sem área construída informada).
 - matricula: número de matrícula do imóvel (null se não mencionado)
 - contribuinte: número do contribuinte/IPTU (null se não mencionado)
 - data_2a_praca: data da 2ª praça / 2º leilão no formato YYYY-MM-DD (sem horário). Quando a praça tiver abertura e fechamento/encerramento (ex.: "2ª Praça Abertura 22/04/2026 Fechamento 18/05/2026"), use a data de FECHAMENTO/ENCERRAMENTO. Se houver só uma praça ("Praça Única", "Leilão Único", "Único Leilão" ou apenas uma data de leilão), use a data dessa praça. Extrair mesmo que a data já tenha passado. Null apenas se não aparecer na página.

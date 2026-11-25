@@ -75,7 +75,7 @@ class LeilaoData(BaseModel):
     endereco: str
     apartamento: Optional[str] = None
     bairro: str
-    area_util: float
+    area_util: Optional[float] = None
     matricula: Optional[str] = None
     contribuinte: Optional[str] = None
     data_2a_praca: Optional[date] = None

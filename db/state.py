@@ -14,6 +14,7 @@ Status = Literal[
     "complementando",
     "gravado",
     "revisão",
+    "removido",   # auction page no longer exists (404 / lot removed); not retried by default
     "erro",
 ]
 

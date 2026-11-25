@@ -110,6 +110,12 @@ class Orchestrator:
                 lambda: self._scraper.fetch(job.url), MAX_ATTEMPTS
             )
 
+            if page_result.status == "gone":
+                logger.warning("Auction page gone: %s (%s)", job.url, page_result.block_reason)
+                await self._store.record_error(job.id, f"removido: {page_result.block_reason}")
+                await self._store.set_status(job.id, "removido")
+                return
+
             if page_result.status == "blocked":
                 logger.warning("Blocked: %s reason=%s", job.url, page_result.block_reason)
                 await self._store.record_error(job.id, f"blocked: {page_result.block_reason}")
@@ -213,7 +219,10 @@ class Orchestrator:
         batch_items: list[tuple[str, str]] = []
         batch_jobs: list[Job] = []
         for job, pr in scraped:
-            if pr.status == "blocked":
+            if pr.status == "gone":
+                await self._store.record_error(job.id, f"removido: {pr.block_reason}")
+                await self._store.set_status(job.id, "removido")
+            elif pr.status == "blocked":
                 await self._store.record_error(job.id, f"blocked: {pr.block_reason}")
                 await self._store.set_status(job.id, "revisão")
             elif pr.status in ("timeout", "error"):

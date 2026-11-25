@@ -366,6 +366,20 @@ class TestProcessJob:
         extractor.extract_one.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_gone_sets_removido_no_extraction_no_retry(self, tmp_path: Path) -> None:
+        orch, store, scraper, extractor, *_ = make_orchestrator(tmp_path=tmp_path)
+        job = make_job(1)
+        scraper.fetch = AsyncMock(return_value=PageResult(
+            url=job.url, text=None, status="gone", block_reason="HTTP 404"))
+
+        await orch._process_job(job)
+
+        store.set_status.assert_any_call(job.id, "removido")
+        store.record_error.assert_any_call(job.id, "removido: HTTP 404")
+        extractor.extract_one.assert_not_called()
+        assert scraper.fetch.await_count == 1
+
+    @pytest.mark.asyncio
     async def test_blocked_no_retry(self, tmp_path: Path) -> None:
         orch, _, scraper, *_ = make_orchestrator(tmp_path=tmp_path)
         job = make_job(1)

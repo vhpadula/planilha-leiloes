@@ -5,7 +5,7 @@ import random
 import re
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 logger = logging.getLogger(__name__)
 logging.getLogger("pypdf").setLevel(logging.ERROR)  # font-encoding warnings are noise
@@ -28,7 +28,26 @@ from config.settings import (
     Settings,
 )
 
-PageStatus = Literal["ok", "blocked", "timeout", "error"]
+PageStatus = Literal["ok", "blocked", "gone", "timeout", "error"]
+
+# The auction page no longer exists (lot removed / auction over). Specific phrases only:
+# generic "não encontrado" also appears in login widgets ("E-mail não encontrado").
+GONE_MARKERS: tuple[str, ...] = (
+    "página não encontrada",
+    "pagina nao encontrada",
+    "lote não encontrado",
+    "lote nao encontrado",
+    "este lote não existe mais",
+    "imóvel não encontrado",
+    "imovel nao encontrado",
+    "leilão não encontrado",
+    "leilao nao encontrado",
+    "oferta não encontrada",
+    "anúncio não encontrado",
+    "page not found",
+    "404 oops",
+)
+MIN_PAGE_TEXT = 200  # visible characters; less than this is an empty/unrendered page
 
 BLOCK_MARKERS: tuple[str, ...] = (
     "captcha",
@@ -164,6 +183,37 @@ async def fetch_edital_text(context, html: str, page_url: str) -> str:
     return " ".join(chunks)[:EDITAL_MAX_CHARS]
 
 
+def _lot_ids(url: str) -> list[str]:
+    """Numeric ids (3+ digits) in a URL's path/query, ignoring tracking params."""
+    parsed = urlparse(url)
+    query = "&".join(
+        part for part in parsed.query.split("&") if part and not part.lower().startswith("utm_")
+    )
+    return re.findall(r"\d{3,}", f"{parsed.path}?{query}")
+
+
+def detect_gone(requested_url: str, final_url: str, http_status: int | None, text: str) -> str | None:
+    """Reason the auction page no longer exists, or None."""
+    if http_status in (404, 410):
+        return f"HTTP {http_status}"
+    lowered = text.lower()
+    for marker in GONE_MARKERS:
+        if marker in lowered:
+            return f"'{marker}'"
+    ids = _lot_ids(requested_url)
+    if ids and final_url:
+        final = urlparse(final_url)
+        landed = f"{final.path}?{final.query}"
+        if not any(i in landed for i in ids):
+            return f"redirected to {final.path or '/'}"
+    return None
+
+
+def visible_text_len(text: str) -> int:
+    """Length of the page body text, without the [Título]/[Imagens] lines we add."""
+    return len("\n".join(l for l in text.split("\n") if not l.startswith("[")).strip())
+
+
 async def _page_html(page, attempts: int = 5) -> str:
     """page.content(), retrying while the page is mid-navigation (redirects, CF)."""
     for i in range(attempts):
@@ -203,9 +253,16 @@ async def wait_until_ready(page) -> str:
 def _is_cf_challenge(html: str) -> bool:
     """True when Cloudflare is still running its JS challenge (not yet redirected)."""
     lower = html.lower()
-    return "challenge-running" in lower or "cf-challenge-running" in lower or (
-        "just a moment" in lower and "cloudflare" in lower
-    )
+    if "challenge-running" in lower or "cf-challenge-running" in lower:
+        return True
+    if "cloudflare" not in lower:
+        return False
+    # Interstitial title/text varies with the browser language.
+    return any(m in lower for m in (
+        "just a moment", "checking your browser", "verifying you are human",
+        "um momento", "executando verificação de segurança", "verificando se você é humano",
+        "verificação de segurança",
+    ))
 
 
 def detect_block(html: str, text: str) -> str | None:
@@ -276,11 +333,14 @@ class Scraper:
                 Object.defineProperty(navigator, 'languages', {get: () => ['pt-BR','pt','en-US','en']});
                 window.chrome = {runtime: {}};
             """)
-            await page.goto(
+            response = await page.goto(
                 url,
                 timeout=SCRAPE_TIMEOUT_S * 1000,
                 wait_until="domcontentloaded",
             )
+            http_status = getattr(response, "status", None)
+            if not isinstance(http_status, int):
+                http_status = None
             html = await wait_until_ready(page)
 
             # Cloudflare JS challenges auto-redirect after a few seconds.
@@ -297,9 +357,18 @@ class Scraper:
                 return PageResult(url=url, text=None, status="error", error="empty body")
 
             text = clean_html(html)
+            final_url = page.url if isinstance(page.url, str) else url
+            gone = detect_gone(url, final_url, http_status, text)
+            if gone:
+                return PageResult(url=url, text=None, status="gone", block_reason=gone)
+
             block_reason = detect_block(html, text)
             if block_reason:
                 return PageResult(url=url, text=None, status="blocked", block_reason=block_reason)
+
+            n = visible_text_len(text)
+            if n < MIN_PAGE_TEXT:
+                return PageResult(url=url, text=None, status="error", error=f"empty page ({n} chars)")
 
             edital = await fetch_edital_text(self._context, html, page.url or url)
             if edital:

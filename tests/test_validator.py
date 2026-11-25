@@ -324,3 +324,13 @@ class TestNormalization:
     def test_normalize_matricula(self, raw, expected):
         from core.validator import normalize_matricula
         assert normalize_matricula(raw) == expected
+
+
+class TestOptionalArea:
+    def test_missing_area_is_accepted(self):
+        import json
+        from core.validator import parse_and_validate
+        obj = {**JUDICIAL_JSON, "area_util": None}
+        data = parse_and_validate(json.dumps(obj))
+        assert data.area_util is None
+        assert data.endereco

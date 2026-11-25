@@ -420,3 +420,78 @@ class TestWaitUntilReady:
             "<p>ok</p>", "<p>ok</p>",
         ])
         assert "ok" in await wait_until_ready(page)
+
+
+class TestDetectGone:
+    LOT = "https://www.portalzuk.com.br/imovel/sp/sao-paulo/lapa/rua-x-1407/36182-224874?utm_source=Leilao_Imovel"
+
+    def test_http_404(self):
+        from core.scraper import detect_gone
+        assert detect_gone(self.LOT, self.LOT, 404, "anything") == "HTTP 404"
+
+    @pytest.mark.parametrize("text", [
+        "404 Oops! Página não encontrada Voltar para a página inicial",
+        "Busca avançada ... Lote não encontrado ...",
+        "Este lote não existe mais ou o leilão já foi encerrado.",
+    ])
+    def test_not_found_messages(self, text):
+        from core.scraper import detect_gone
+        assert detect_gone(self.LOT, self.LOT, 200, text)
+
+    def test_login_widget_is_not_gone(self):
+        from core.scraper import detect_gone
+        text = "Login E-mail não encontrado. Sua senha foi enviada. Lote 1 Rua X, 1407 Processo 123"
+        assert detect_gone(self.LOT, self.LOT, 200, text) is None
+
+    def test_redirect_to_catalogue_is_gone(self):
+        from core.scraper import detect_gone
+        final = "https://www.portalzuk.com.br/leilao-de-imoveis/u/todos-imoveis/sp"
+        assert "redirected" in detect_gone(self.LOT, final, 200, "catálogo de imóveis")
+        assert "redirected" in detect_gone(
+            "https://www.leje.com.br/index.php?acao=evento&cod=7743&utm_source=x",
+            "https://www.leje.com.br/index.php", 200, "home")
+
+    def test_harmless_redirects_are_not_gone(self):
+        from core.scraper import detect_gone
+        assert detect_gone(self.LOT, self.LOT.split("?")[0] + "/", 200, "lote ok") is None
+        assert detect_gone("http://x.com/lote/3380", "https://www.x.com/lote/3380/?ref=1", 200, "ok") is None
+        assert detect_gone("http://x.com/lote/abc", "https://x.com/", 200, "ok") is None  # no ids: can't tell
+
+    def test_utm_numbers_ignored(self):
+        from core.scraper import _lot_ids
+        assert _lot_ids("https://x.com/lote/120/?utm_source=a123&utm_medium=b456") == ["120"]
+
+
+@pytest.mark.asyncio
+class TestFetchGoneAndEmpty:
+    async def test_404_page_is_gone(self, scraper_with_context):
+        page = make_page_mock("<p>404 Oops! Página não encontrada</p>")
+        scraper_with_context._context = make_mock_context(page)
+        with patch("core.scraper.asyncio.sleep", new_callable=AsyncMock):
+            r = await scraper_with_context.fetch("http://example.com/lote/3380")
+        assert r.status == "gone"
+        assert r.text is None
+
+    async def test_empty_page_is_retryable_error(self, scraper_with_context):
+        page = make_page_mock("<html><head><title>Superbid</title></head><body> </body></html>")
+        page.url = "http://example.com/oferta/4643488"
+        scraper_with_context._context = make_mock_context(page)
+        with patch("core.scraper.asyncio.sleep", new_callable=AsyncMock):
+            r = await scraper_with_context.fetch("http://example.com/oferta/4643488")
+        assert r.status == "error"
+        assert "empty page" in r.error
+
+
+class TestCloudflareChallenge:
+    @pytest.mark.parametrize("html", [
+        "<title>Just a moment...</title><p>Cloudflare</p>",
+        "<title>Um momento…</title><p>Executando verificação de segurança</p><p>Desempenho e segurança da Cloudflare</p>",
+        "<div id='challenge-running'></div>",
+    ])
+    def test_detected(self, html):
+        from core.scraper import _is_cf_challenge
+        assert _is_cf_challenge(html)
+
+    def test_normal_page_with_cloudflare_cdn_is_not_challenge(self):
+        from core.scraper import _is_cf_challenge
+        assert not _is_cf_challenge("<p>Lote 1</p><script src='https://cdnjs.cloudflare.com/x.js'></script>")
