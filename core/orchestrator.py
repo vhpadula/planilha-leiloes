@@ -146,7 +146,9 @@ class Orchestrator:
             # Complement (degrade to blank on any failure — never blocks pipeline)
             await self._store.set_status(job.id, "complementando")
             try:
-                complement = await self._complementer.enrich(data.endereco, data.bairro)
+                complement = await self._complementer.enrich(
+                    data.endereco, data.bairro, data.area_util, data.apartamento
+                )
             except Exception as exc:
                 logger.warning("Complement failed for %s, using blank: %s", job.url, exc)
                 complement = ComplementData()
@@ -262,7 +264,7 @@ class Orchestrator:
 
                     try:
                         complement = await self._complementer.enrich(
-                            data.endereco, data.bairro
+                            data.endereco, data.bairro, data.area_util, data.apartamento
                         )
                     except Exception:
                         complement = ComplementData()

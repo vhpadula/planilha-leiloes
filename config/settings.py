@@ -77,12 +77,6 @@ DELAY_MIN_S: float = 2.5
 DELAY_MAX_S: float = 6.0
 SCRAPE_TIMEOUT_S: int = 30
 
-COMPLEMENT_CASCADE: tuple[str, ...] = (
-    "quintoandar",
-    "vivareal",
-    "olx",
-    "prefeitura_sp",
-)
 COMPLEMENT_TIMEOUT_S: int = 15
 LOW_CONFIDENCE_COLOR: str = "FFFF00"
 MAX_CONCURRENCY: int = 3
