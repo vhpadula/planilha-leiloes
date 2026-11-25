@@ -64,8 +64,8 @@ def make_job(
         tentativas=0,
         json_result=None,
         erro=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
     )
 
 

@@ -1,7 +1,7 @@
 import re
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -64,11 +64,11 @@ class EnqueueReport:
 def _row_to_job(row: aiosqlite.Row) -> Job:
     def _dt(val: str | None) -> datetime:
         if val is None:
-            return datetime.utcnow()
+            return datetime.now(timezone.utc).replace(tzinfo=None)
         try:
             return datetime.fromisoformat(val)
         except ValueError:
-            return datetime.utcnow()
+            return datetime.now(timezone.utc).replace(tzinfo=None)
 
     return Job(
         id=row["id"],

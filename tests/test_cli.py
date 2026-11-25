@@ -34,8 +34,8 @@ def fake_job():
         tentativas=1,
         json_result='{"tipo":"judicial"}',
         erro=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
     )
 
 
@@ -107,10 +107,11 @@ class TestBuildParser:
             self.parser.parse_args(["run", "--batch", "--url", "https://x.com"])
         assert exc.value.code == 2
 
-    def test_queue_missing_links_exits_2(self):
-        with pytest.raises(SystemExit) as exc:
-            self.parser.parse_args(["queue"])
-        assert exc.value.code == 2
+    def test_queue_without_links_reads_spreadsheet(self):
+        # --links is optional since 40203f2: without it, links come from PLANILHA_PATH.
+        args = self.parser.parse_args(["queue"])
+        assert args.command == "queue"
+        assert args.links is None
 
 
 # ---- main() integration tests (mocked collaborators) ----
@@ -207,8 +208,8 @@ class TestMain:
             tentativas=1,
             json_result=None,
             erro="Write failed",
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+            created_at=datetime.now(),
+            updated_at=datetime.now(),
         )
         mock_store, mock_orch = _make_store_and_orch(fake_job=err_job)
         code = self._run(["run", "--url", "https://fail.com"], fake_settings, mock_store, mock_orch)

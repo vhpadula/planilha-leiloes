@@ -206,10 +206,12 @@ class TestCrossFieldRules:
         with pytest.raises(LeilaoValidationError, match="judicial must not have banco"):
             parse_and_validate(json.dumps(obj))
 
-    def test_extrajudicial_without_banco_raises(self):
+    def test_extrajudicial_without_banco_is_accepted(self):
+        # Relaxed in 86074d2: some sites name the bank nowhere (page or edital).
         obj = {**EXTRAJUDICIAL_JSON, "banco": None}
-        with pytest.raises(LeilaoValidationError, match="extrajudicial requires banco"):
-            parse_and_validate(json.dumps(obj))
+        data = parse_and_validate(json.dumps(obj))
+        assert data.tipo == "extrajudicial"
+        assert data.banco is None
 
     def test_extrajudicial_with_processo_raises(self):
         obj = {**EXTRAJUDICIAL_JSON, "processo": "1234-56.2020.8.26.0100"}
