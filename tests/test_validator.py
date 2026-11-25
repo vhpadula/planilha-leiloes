@@ -298,3 +298,29 @@ class TestLowConfidenceFields:
         assert "endereco" in result
         assert "processo" in result
         assert "banco" not in result  # banco is None for judicial
+
+
+class TestNormalization:
+    @pytest.mark.parametrize("raw,expected", [
+        ("R. Dr. Rafael de Barros, 174", "Rua Doutor Rafael de Barros, 174"),
+        ("Av. Brig. Luís Antônio, 388", "Avenida Brigadeiro Luís Antônio, 388"),
+        ("Al. Jaú, 527", "Alameda Jaú, 527"),
+        ("R Bela Cintra, 188", "Rua Bela Cintra, 188"),
+        ("Rua Cel. Melo de Oliveira, 58", "Rua Coronel Melo de Oliveira, 58"),
+        ("Alameda Barão de Limeira, 1.250", "Alameda Barão de Limeira, 1.250"),
+        ("Rua Pe. João Manoel, 1229", "Rua Padre João Manoel, 1229"),
+        ("Rua Doutor Arnaldo, 10", "Rua Doutor Arnaldo, 10"),
+        ("Rua Sen. Cesar Lacerda de Vergueiro, 418", "Rua Senador Cesar Lacerda de Vergueiro, 418"),
+    ])
+    def test_expand_address(self, raw, expected):
+        from core.validator import expand_address
+        assert expand_address(raw) == expected
+
+    @pytest.mark.parametrize("raw,expected", [
+        ("40.802", "40802"), ("499.887", "499887"), ("6712", "6712"), ("1.234.567", "1234567"),
+        ("86.250 (Apto 21), 86.251 (Vaga 7)", "86.250 (Apto 21), 86.251 (Vaga 7)"),
+        ("21.987 (apto) / 22.037 (box)", "21.987 (apto) / 22.037 (box)"),
+    ])
+    def test_normalize_matricula(self, raw, expected):
+        from core.validator import normalize_matricula
+        assert normalize_matricula(raw) == expected

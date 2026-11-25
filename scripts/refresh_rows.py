@@ -14,6 +14,7 @@ A dry run scrapes and calls Claude, then saves the new extractions to
     python scripts/refresh_rows.py                    # dry run on all written links
     python scripts/refresh_rows.py --apply            # write (timestamped backup first)
     python scripts/refresh_rows.py --only taba --apply
+    python scripts/refresh_rows.py --reformat [--apply]   # formatting only, no scraping
 
 Close Chrome on Windows first (the scraper uses your profile) and close Excel before --apply.
 """
@@ -86,8 +87,12 @@ async def run(args) -> int:
         jobs = jobs[: args.limit]
     print(f"{len(jobs)} written links selected")
 
-    cache = _load_cache()
-    await _extract_all(settings, jobs, cache, args.rescrape)
+    if args.reformat:
+        # No scraping: re-apply the current formatting to the saved extraction.
+        cache = {url: raw for url, raw in jobs}
+    else:
+        cache = _load_cache()
+        await _extract_all(settings, jobs, cache, args.rescrape)
 
     writer = Writer(settings)
     writer.open(backup=args.apply)
@@ -100,7 +105,7 @@ async def run(args) -> int:
         except Exception as exc:
             print(f"\n{url[:80]}\n    skipped: new extraction invalid ({str(exc).splitlines()[0]})")
             continue
-        res = writer.refresh_imovel(old, new, url, dry_run=not args.apply)
+        res = writer.refresh_imovel(old, new, url, dry_run=not args.apply, old_raw=json.loads(old_raw))
         if res is None:
             print(f"\n{url[:80]}\n    skipped: link not found in the sheet")
             continue
@@ -112,7 +117,7 @@ async def run(args) -> int:
             totals[c.action] += 1
             note = "  (kept: differs from what the script wrote)" if c.action == "kept_hand" else ""
             print(f"    {SYMBOL[c.action]} {c.cell:5} {c.field:15} {c.old!r} -> {c.new!r}{note}")
-        if args.apply:
+        if args.apply and not args.reformat:
             con.execute("UPDATE jobs SET json_result = ?, updated_at = CURRENT_TIMESTAMP WHERE url = ?",
                         (cache[url], url))
             con.commit()
@@ -132,6 +137,9 @@ def main() -> int:
     ap.add_argument("--limit", type=int, help="only the first N written links")
     ap.add_argument("--only", metavar="TEXT", help="only links whose URL contains TEXT (e.g. taba)")
     ap.add_argument("--rescrape", action="store_true", help="ignore saved extractions and scrape again")
+    ap.add_argument("--reformat", action="store_true",
+                    help="no scraping: only re-apply current formatting (matrícula/apto as numbers, "
+                         "expanded address abbreviations) to cells the script wrote")
     return asyncio.run(run(ap.parse_args()))
 
 

@@ -20,7 +20,7 @@ from core.extractor import Extractor
 from core.scraper import PageResult, Scraper
 from core.validator import LeilaoValidationError, parse_and_validate
 from core.writer import CellOccupied, StructureMismatch, Writer
-from db.state import EnqueueReport, Job, JobStore
+from db.state import clean_url, EnqueueReport, Job, JobStore
 
 logger = logging.getLogger(__name__)
 
@@ -318,6 +318,7 @@ class Orchestrator:
                 await self._store.close()
 
     async def run_single(self, url: str) -> Job:
+        url = clean_url(url)
         await self._store.enqueue([url])
 
         all_jobs = await self._store.all_jobs()

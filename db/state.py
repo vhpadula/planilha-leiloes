@@ -1,3 +1,4 @@
+import re
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
@@ -32,6 +33,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 """
+
+
+def clean_url(url: str) -> str:
+    """URLs never contain whitespace; a terminal-wrapped paste does ("...?a=1<newline>  &b=2")."""
+    return re.sub(r"\s+", "", url or "")
 
 
 @dataclass
@@ -105,7 +111,9 @@ class JobStore:
         seen: set[str] = set()
         added = 0
         skipped = 0
-        for url in urls:
+        for url in map(clean_url, urls):
+            if not url:
+                continue
             if url in seen:
                 skipped += 1
                 continue

@@ -272,3 +272,18 @@ class TestConcurrency:
         ])
         scraping = await store.get_by_status("scraping")
         assert len(scraping) == 10
+
+
+class TestCleanUrl:
+    def test_clean_url_strips_wrapped_whitespace(self):
+        from db.state import clean_url
+        wrapped = "https://x.com/sale/detail?id=1&utm_source\n  =Leilao&utm_medium=Lin\n  k"
+        assert clean_url(wrapped) == "https://x.com/sale/detail?id=1&utm_source=Leilao&utm_medium=Link"
+        assert clean_url("  https://x.com/a  ") == "https://x.com/a"
+
+    @pytest.mark.asyncio
+    async def test_enqueue_dedups_wrapped_url(self, store: JobStore):
+        await store.enqueue(["https://x.com/a?b=1"])
+        report = await store.enqueue(["https://x.com/a?b\n  =1", "   "])
+        assert report.added == 0
+        assert len(await store.all_jobs()) == 1

@@ -15,6 +15,44 @@ _NULL_SENTINELS = {"", "null", "n/a", "none"}
 _MAX_ERROR_LEN = 500
 
 
+# Abbreviations expanded in endereco ("R. Dr. X" -> "Rua Doutor X"). Only tokens written
+# with a trailing dot are expanded, plus a street-type abbreviation as the first word.
+_ADDR_ABBREV = {
+    "r": "Rua", "av": "Avenida", "al": "Alameda", "pça": "Praça", "pç": "Praça", "pca": "Praça",
+    "tv": "Travessa", "trav": "Travessa", "est": "Estrada", "estr": "Estrada", "rod": "Rodovia",
+    "lgo": "Largo", "lg": "Largo", "vl": "Vila", "jd": "Jardim", "pq": "Parque",
+    "dr": "Doutor", "dra": "Doutora", "prof": "Professor", "profa": "Professora",
+    "eng": "Engenheiro", "cel": "Coronel", "gal": "General", "gen": "General",
+    "brig": "Brigadeiro", "cons": "Conselheiro", "des": "Desembargador", "min": "Ministro",
+    "pres": "Presidente", "sen": "Senador", "dep": "Deputado", "cap": "Capitão",
+    "maj": "Major", "ten": "Tenente", "mal": "Marechal", "pe": "Padre", "fr": "Frei",
+    "sta": "Santa", "sto": "Santo", "sra": "Senhora", "n": "Nossa",
+}
+_STREET_TYPES = {"r", "av", "al", "pça", "pç", "pca", "tv", "trav", "est", "estr", "rod", "lgo", "lg"}
+
+
+def expand_address(endereco: str) -> str:
+    """'R. Dr. Rafael de Barros, 174' -> 'Rua Doutor Rafael de Barros, 174'."""
+    tokens = endereco.split(" ")
+    out = []
+    for i, tok in enumerate(tokens):
+        key = tok.rstrip(".").lower()
+        if key in _ADDR_ABBREV and (tok.endswith(".") or (i == 0 and key in _STREET_TYPES)):
+            out.append(_ADDR_ABBREV[key])
+        else:
+            out.append(tok)
+    return " ".join(out)
+
+
+_SINGLE_MATRICULA = re.compile(r"^(?:\d{1,3}(?:\.\d{3})+|\d+)$")
+
+
+def normalize_matricula(m: str) -> str:
+    """A single matrícula loses its thousands dots ('40.802' -> '40802'); lists stay as-is."""
+    s = m.strip()
+    return s.replace(".", "") if _SINGLE_MATRICULA.match(s) else s
+
+
 class LeilaoValidationError(ValueError):
     """Single failure type raised by parse_and_validate. Message is bounded and secret-free."""
 
@@ -54,6 +92,16 @@ class LeilaoData(BaseModel):
         if isinstance(v, str) and v.strip().lower() in _NULL_SENTINELS:
             return None
         return v
+
+    @field_validator("endereco", mode="after")
+    @classmethod
+    def _expand_endereco(cls, v: str) -> str:
+        return expand_address(v.strip())
+
+    @field_validator("matricula", mode="after")
+    @classmethod
+    def _normalize_matricula(cls, v: Optional[str]) -> Optional[str]:
+        return normalize_matricula(v) if v else v
 
     @field_validator("area_util", "valor_2a_praca", mode="before")
     @classmethod

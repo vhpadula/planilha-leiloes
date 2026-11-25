@@ -1,3 +1,4 @@
+import re
 import shutil
 import logging
 from dataclasses import dataclass, field
@@ -48,6 +49,19 @@ logger = logging.getLogger(__name__)
 
 _COMPLEMENT_FIELDS = frozenset({"valor_m2", "iptu", "condominio"})
 _FLOAT_FIELDS = frozenset({"area_util", "valor_2a_praca", "valor_m2", "iptu", "condominio"})
+# Written as a whole number when the text is only digits without a leading zero
+# ("40802", "124"); otherwise kept as text ("901A", "06", "86.250 / 86.251").
+_INT_FIELDS = frozenset({"matricula", "apartamento"})
+_PLAIN_INT = re.compile(r"^[1-9]\d{0,11}$")
+
+
+def _to_cell(field_key: str, value: object) -> object:
+    """Value as written to the sheet."""
+    if field_key in _FLOAT_FIELDS:
+        return float(value)
+    if field_key in _INT_FIELDS and isinstance(value, str) and _PLAIN_INT.match(value.strip()):
+        return int(value.strip())
+    return value
 
 
 @dataclass
@@ -94,6 +108,8 @@ def _cell_key(field_key: str, value: object) -> object:
             return round(float(value), 2)
         except (TypeError, ValueError):
             pass
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     return str(value).strip()
 
 
@@ -134,7 +150,7 @@ class Writer:
 
     @staticmethod
     def _norm_url(url: str) -> str:
-        return url.strip()
+        return re.sub(r"\s+", "", url)
 
     def _build_url_index(self) -> None:
         """Index every endereço hyperlink in both abas.
@@ -236,7 +252,7 @@ class Writer:
                 skipped[field_key] = (cell.value, value)
                 continue
 
-            cell.value = float(value) if field_key in _FLOAT_FIELDS else value
+            cell.value = _to_cell(field_key, value)
 
             if field_key == "endereco":
                 cell.hyperlink = url
@@ -265,13 +281,21 @@ class Writer:
         )
 
     def refresh_imovel(
-        self, old: LeilaoData, new: LeilaoData, url: str, *, dry_run: bool = False
+        self,
+        old: LeilaoData,
+        new: LeilaoData,
+        url: str,
+        *,
+        dry_run: bool = False,
+        old_raw: dict | None = None,
     ) -> RefreshResult | None:
         """Update a column already written for `url` with a newer extraction.
 
         A cell is replaced only when it still holds exactly what the script wrote
-        before (== `old`), so hand-entered or hand-corrected values are never touched.
-        Empty cells are filled. Complement rows (m², IPTU, condomínio) are not handled.
+        before (== `old`, or the un-normalized `old_raw` JSON values written by older
+        versions), so hand-entered or hand-corrected values are never touched.
+        A cell with the right value in the wrong form (text "124" vs number 124) is
+        rewritten. Empty cells are filled. Complement rows are not handled.
         Returns None when the url is not in the sheet.
         """
         if self._wb is None:
@@ -296,12 +320,18 @@ class Writer:
             cur = _cell_key(field_key, cell.value)
             new_k = _cell_key(field_key, new_v)
             ref = f"{get_column_letter(col)}{row}"
-            if cur == new_k:
+            target = _to_cell(field_key, new_v)
+            same_type = type(cell.value) is type(target) or field_key not in _INT_FIELDS
+            if cur == new_k and same_type:
                 changes.append(FieldChange(field_key, ref, cell.value, new_v, "same"))
                 continue
+            script_values = {_cell_key(field_key, getattr(old, field_key, None))}
+            if old_raw is not None:
+                script_values.add(_cell_key(field_key, old_raw.get(field_key)))
+            script_values.discard(None)
             if cur is None:
                 action = "fill"
-            elif cur == _cell_key(field_key, getattr(old, field_key, None)):
+            elif cur == new_k or cur in script_values:
                 action = "update"
             else:
                 changes.append(FieldChange(field_key, ref, cell.value, new_v, "kept_hand"))
@@ -309,7 +339,7 @@ class Writer:
             changes.append(FieldChange(field_key, ref, cell.value, new_v, action))
             if dry_run:
                 continue
-            cell.value = float(new_v) if field_key in _FLOAT_FIELDS else new_v
+            cell.value = _to_cell(field_key, new_v)
             if field_key == "endereco" and cell.hyperlink is None:
                 cell.hyperlink = url
             if field_key in low_conf:

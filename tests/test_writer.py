@@ -205,10 +205,10 @@ class TestWriteImovelValues:
         fields = ROW_MAP["Judiciais"]["fields"]
 
         assert ws.cell(row=fields["endereco"], column=col).value == "Rua das Flores, 123"
-        assert ws.cell(row=fields["apartamento"], column=col).value == "101"
+        assert ws.cell(row=fields["apartamento"], column=col).value == 101
         assert ws.cell(row=fields["bairro"], column=col).value == "Consolação"
         assert ws.cell(row=fields["area_util"], column=col).value == 67.5
-        assert ws.cell(row=fields["matricula"], column=col).value == "34496"
+        assert ws.cell(row=fields["matricula"], column=col).value == 34496
         assert ws.cell(row=fields["contribuinte"], column=col).value == "009.070.0232-3"
         raw_date = ws.cell(row=fields["data_2a_praca"], column=col).value
         assert (raw_date.date() if hasattr(raw_date, "date") else raw_date) == date(2026, 5, 20)
@@ -555,3 +555,62 @@ class TestRefreshImovel:
 
     def test_unknown_url_returns_none(self, fixture_wb_path: Path) -> None:
         assert open_writer(fixture_wb_path).refresh_imovel(_data(), _data(), "https://nope") is None
+
+
+class TestCellFormatting:
+    def _write(self, tmp_path: Path, **over):
+        path = make_fixture_workbook(tmp_path / "fmt.xlsx")
+        open_writer(path).write_imovel(_data(**over), COMPLEMENT_EMPTY, AUCTION_URL)
+        ws = openpyxl.load_workbook(path)["Judiciais"]
+        f = ROW_MAP["Judiciais"]["fields"]
+        return lambda k: ws.cell(row=f[k], column=FIRST_DATA_COL).value
+
+    def test_single_matricula_with_dot_becomes_number(self, tmp_path: Path) -> None:
+        cell = self._write(tmp_path, matricula="40.802", apartamento="1309")
+        assert cell("matricula") == 40802
+        assert cell("apartamento") == 1309
+
+    def test_non_numeric_values_stay_text(self, tmp_path: Path) -> None:
+        cell = self._write(tmp_path, matricula="86.250 (Apto 21), 86.251 (Vaga 7)", apartamento="06")
+        assert cell("matricula") == "86.250 (Apto 21), 86.251 (Vaga 7)"
+        assert cell("apartamento") == "06"
+        cell = self._write(tmp_path, apartamento="901A")
+        assert cell("apartamento") == "901A"
+
+    def test_address_abbreviations_expanded(self, tmp_path: Path) -> None:
+        cell = self._write(tmp_path, endereco="R. Dr. Rafael de Barros, 174")
+        assert cell("endereco") == "Rua Doutor Rafael de Barros, 174"
+
+    def test_refresh_treats_old_dotted_matricula_as_script_value(self, tmp_path: Path) -> None:
+        # old json had "40.802" -> written as 40802; refresh must see it as the script's own value
+        path = make_fixture_workbook(tmp_path / "rf.xlsx")
+        old = _data(matricula="40.802")
+        open_writer(path).write_imovel(old, COMPLEMENT_EMPTY, AUCTION_URL)
+        r = open_writer(path).refresh_imovel(old, _data(matricula="40.803"), AUCTION_URL)
+        assert [(c.field, c.action) for c in r.applied] == [("matricula", "update")]
+
+    def test_refresh_rewrites_format_and_recognizes_raw_old_text(self, tmp_path: Path) -> None:
+        # Simulate a column written by the old code: text "40.802", "124", "R. Bela Cintra, 188"
+        path = make_fixture_workbook(tmp_path / "old.xlsx")
+        raw = dict(JUDICIAL_JSON, matricula="40.802", apartamento="124", endereco="R. Bela Cintra, 188")
+        wb = openpyxl.load_workbook(path)
+        ws = wb["Judiciais"]
+        f = ROW_MAP["Judiciais"]["fields"]
+        for k in ("matricula", "apartamento", "endereco", "bairro"):
+            ws.cell(row=f[k], column=FIRST_DATA_COL, value=raw[k])
+        ws.cell(row=f["endereco"], column=FIRST_DATA_COL).hyperlink = AUCTION_URL
+        wb.save(path)
+        data = parse_and_validate(json.dumps(raw))
+        r = open_writer(path).refresh_imovel(data, data, AUCTION_URL, old_raw=raw)
+        actions = {c.field: c.action for c in r.changes}
+        assert actions["matricula"] == actions["apartamento"] == actions["endereco"] == "update"
+        ws = openpyxl.load_workbook(path)["Judiciais"]
+        assert ws.cell(row=f["matricula"], column=FIRST_DATA_COL).value == 40802
+        assert ws.cell(row=f["apartamento"], column=FIRST_DATA_COL).value == 124
+        assert ws.cell(row=f["endereco"], column=FIRST_DATA_COL).value == "Rua Bela Cintra, 188"
+
+    def test_wrapped_url_matches_existing_column(self, tmp_path: Path) -> None:
+        path = make_fixture_workbook(tmp_path / "wrap.xlsx")
+        _prefill_link(path, "Judiciais", FIRST_DATA_COL, AUCTION_URL + "?utm_source=x")
+        w = open_writer(path)
+        assert w.find_column(AUCTION_URL + "?utm_\n  source=x") == ("Judiciais", FIRST_DATA_COL)

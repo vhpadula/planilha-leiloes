@@ -15,6 +15,7 @@ Dry-run by default. Use --apply to write (a timestamped backup is made first).
     python scripts/merge_duplicates.py --apply    # merge and save
 """
 import argparse
+import re
 import shutil
 import sys
 from datetime import datetime
@@ -50,7 +51,7 @@ def _columns_by_url(wb):
         for col in range(FIRST_DATA_COL, ws.max_column + 1):
             h = ws.cell(row=row, column=col).hyperlink
             if h is not None and h.target:
-                out.setdefault(h.target.strip(), []).append((aba, col))
+                out.setdefault(re.sub(r"\s+", "", h.target), []).append((aba, col))
     return out
 
 
