@@ -265,7 +265,7 @@ class Writer:
             self._url_index[self._norm_url(url)] = (aba, col)
 
         for f, (old, new) in skipped.items():
-            if str(old).strip() != str(new).strip():
+            if _cell_key(f, old) != _cell_key(f, new):
                 logger.info(
                     "%s!%s%d kept existing %s=%r (extracted %r)",
                     aba, get_column_letter(col), fields_map[f], f, old, new,

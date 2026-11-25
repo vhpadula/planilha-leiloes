@@ -17,8 +17,11 @@ from config.settings import (
     DELAY_MAX_S,
     DELAY_MIN_S,
     HEADLESS,
+    IDLE_WAIT_S,
+    LOAD_WAIT_S,
     LOCALE,
     SCRAPE_TIMEOUT_S,
+    SETTLE_MAX_S,
     TIMEZONE_ID,
     USER_AGENT,
     VIEWPORT,
@@ -161,6 +164,42 @@ async def fetch_edital_text(context, html: str, page_url: str) -> str:
     return " ".join(chunks)[:EDITAL_MAX_CHARS]
 
 
+async def _page_html(page, attempts: int = 5) -> str:
+    """page.content(), retrying while the page is mid-navigation (redirects, CF)."""
+    for i in range(attempts):
+        try:
+            return await page.content()
+        except Exception as exc:
+            if "navigating" not in str(exc).lower() or i == attempts - 1:
+                raise
+            await page.wait_for_timeout(1000)
+    return ""
+
+
+async def wait_until_ready(page) -> str:
+    """Wait for a page to be usable and return its HTML.
+
+    Live auction pages (countdown timers, websockets, chat widgets) never reach
+    "networkidle", so load/idle are best-effort with short caps; readiness is
+    decided by the visible text no longer changing.
+    """
+    for state, cap in (("load", LOAD_WAIT_S), ("networkidle", IDLE_WAIT_S)):
+        try:
+            await page.wait_for_load_state(state, timeout=cap * 1000)
+        except PlaywrightTimeout:
+            pass
+    html = await _page_html(page)
+    prev_len = len(clean_html(html))
+    for _ in range(SETTLE_MAX_S):
+        await page.wait_for_timeout(1000)
+        html = await _page_html(page)
+        cur_len = len(clean_html(html))
+        if cur_len == prev_len and cur_len > 0:
+            break
+        prev_len = cur_len
+    return html
+
+
 def _is_cf_challenge(html: str) -> bool:
     """True when Cloudflare is still running its JS challenge (not yet redirected)."""
     lower = html.lower()
@@ -240,17 +279,18 @@ class Scraper:
             await page.goto(
                 url,
                 timeout=SCRAPE_TIMEOUT_S * 1000,
-                wait_until="networkidle",
+                wait_until="domcontentloaded",
             )
-            html = await page.content()
+            html = await wait_until_ready(page)
 
             # Cloudflare JS challenges auto-redirect after a few seconds.
             # Poll until the challenge clears or we give up.
             if _is_cf_challenge(html):
                 for _ in range(6):
                     await page.wait_for_timeout(3000)
-                    html = await page.content()
+                    html = await _page_html(page)
                     if not _is_cf_challenge(html):
+                        html = await wait_until_ready(page)
                         break
 
             if not html or not html.strip():

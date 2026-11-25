@@ -287,3 +287,28 @@ class TestCleanUrl:
         report = await store.enqueue(["https://x.com/a?b\n  =1", "   "])
         assert report.added == 0
         assert len(await store.all_jobs()) == 1
+
+
+@pytest.mark.asyncio
+class TestRequeue:
+    async def _setup(self, store: JobStore):
+        await store.enqueue(["https://a/1", "https://b/2", "https://a/3"])
+        jobs = {j.url: j for j in await store.all_jobs()}
+        await store.record_error(jobs["https://a/1"].id, "navigation timed out")
+        await store.set_status(jobs["https://a/1"].id, "revisão")
+        await store.record_error(jobs["https://b/2"].id, "blocked: captcha")
+        await store.set_status(jobs["https://b/2"].id, "revisão")
+        await store.set_status(jobs["https://a/3"].id, "gravado")
+        return jobs
+
+    async def test_default_requeues_all_revisao(self, store: JobStore):
+        await self._setup(store)
+        assert await store.requeue() == 2
+        st = {j.url: (j.status, j.erro) for j in await store.all_jobs()}
+        assert st["https://a/1"] == ("pendente", None)
+        assert st["https://a/3"][0] == "gravado"
+
+    async def test_filters(self, store: JobStore):
+        await self._setup(store)
+        assert await store.requeue(error_contains="timed") == 1
+        assert await store.requeue(status="gravado", url_contains="a/3") == 1

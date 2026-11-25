@@ -121,14 +121,19 @@ class TestDetectBlock:
 def make_mock_context(page_mock: MagicMock) -> MagicMock:
     context = MagicMock()
     context.new_page = AsyncMock(return_value=page_mock)
+    context.request.get = AsyncMock(return_value=MagicMock(ok=False))  # no edital PDFs
     return context
 
 
 def make_page_mock(html: str = "") -> MagicMock:
     page = MagicMock()
+    page.url = "http://example.com/page"
     page.goto = AsyncMock()
     page.content = AsyncMock(return_value=html)
     page.close = AsyncMock()
+    page.add_init_script = AsyncMock()
+    page.wait_for_load_state = AsyncMock()
+    page.wait_for_timeout = AsyncMock()
     return page
 
 
@@ -382,3 +387,36 @@ class TestFetchEditalText:
         ctx = MagicMock()
         ctx.request.get = AsyncMock(side_effect=RuntimeError("net down"))
         assert await fetch_edital_text(ctx, "<a href='/Edital.pdf'>Edital</a>", "https://l.example/") == ""
+
+
+@pytest.mark.asyncio
+class TestWaitUntilReady:
+    async def test_load_and_idle_timeouts_are_not_fatal(self, scraper_with_context):
+        """Live auction pages never reach networkidle: fetch must still return the page."""
+        html = load_fixture("auction_normal.html")
+        page = make_page_mock(html)
+        page.wait_for_load_state = AsyncMock(side_effect=PlaywrightTimeout("never idle"))
+        scraper_with_context._context = make_mock_context(page)
+        with patch("core.scraper.asyncio.sleep", new_callable=AsyncMock):
+            result = await scraper_with_context.fetch("http://example.com/live")
+        assert result.status == "ok"
+        assert page.goto.call_args.kwargs["wait_until"] == "domcontentloaded"
+
+    async def test_waits_until_text_stops_changing(self):
+        from core.scraper import wait_until_ready
+        pages = ["<p>carregando</p>", "<p>Lote 1 em carregamento</p>",
+                 "<p>Lote 1 completo: Rua A, 1</p>", "<p>Lote 1 completo: Rua A, 1</p>"]
+        page = make_page_mock()
+        page.content = AsyncMock(side_effect=pages + pages[-1:] * 10)
+        html = await wait_until_ready(page)
+        assert "completo" in html
+        assert page.content.await_count == 4
+
+    async def test_retries_content_while_navigating(self):
+        from core.scraper import wait_until_ready
+        page = make_page_mock()
+        page.content = AsyncMock(side_effect=[
+            Exception("Page.content: Unable to retrieve content because the page is navigating"),
+            "<p>ok</p>", "<p>ok</p>",
+        ])
+        assert "ok" in await wait_until_ready(page)

@@ -224,6 +224,29 @@ class JobStore:
             row = await cursor2.fetchone()
         return row["tentativas"]
 
+    async def requeue(
+        self,
+        status: str = "revisão",
+        error_contains: str | None = None,
+        url_contains: str | None = None,
+    ) -> int:
+        """Put jobs back to 'pendente' (clearing the error) so the next run retries them."""
+        conn = self._require()
+        sql = "UPDATE jobs SET status = 'pendente', erro = NULL, updated_at = CURRENT_TIMESTAMP WHERE 1=1"
+        params: list[str] = []
+        if status != "all":
+            sql += " AND status = ?"
+            params.append(status)
+        if error_contains:
+            sql += " AND erro LIKE ?"
+            params.append(f"%{error_contains}%")
+        if url_contains:
+            sql += " AND url LIKE ?"
+            params.append(f"%{url_contains}%")
+        cursor = await conn.execute(sql, params)
+        await conn.commit()
+        return cursor.rowcount
+
     async def reset_in_progress(self) -> int:
         conn = self._require()
         placeholders = ",".join("?" * len(IN_PROGRESS))

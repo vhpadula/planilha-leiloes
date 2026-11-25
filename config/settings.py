@@ -75,7 +75,10 @@ LOCALE: str = "pt-BR"
 TIMEZONE_ID: str = "America/Sao_Paulo"
 DELAY_MIN_S: float = 2.5
 DELAY_MAX_S: float = 6.0
-SCRAPE_TIMEOUT_S: int = 30
+SCRAPE_TIMEOUT_S: int = 30   # max wait for the HTML document itself
+LOAD_WAIT_S: int = 10        # then up to this for the "load" event (not required)
+IDLE_WAIT_S: int = 5         # then up to this for network idle (not required; live sites never idle)
+SETTLE_MAX_S: int = 8        # then poll until the page text stops changing
 
 COMPLEMENT_TIMEOUT_S: int = 15
 LOW_CONFIDENCE_COLOR: str = "FFFF00"
