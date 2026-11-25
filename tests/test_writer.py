@@ -490,3 +490,68 @@ class TestFillExistingColumn:
         _prefill_link(path, "Extrajudiciais", FIRST_DATA_COL, AUCTION_URL)  # original
         w = open_writer(path)
         assert w.find_column(AUCTION_URL) == ("Extrajudiciais", FIRST_DATA_COL)
+
+
+# ---- refresh_imovel: update only what the script wrote ----
+
+def _data(**over) -> LeilaoData:
+    d = json.loads(json.dumps(JUDICIAL_JSON))
+    d.update(over)
+    return parse_and_validate(json.dumps(d))
+
+
+class TestRefreshImovel:
+    def _written(self, tmp_path: Path):
+        path = make_fixture_workbook(tmp_path / "r.xlsx")
+        w = open_writer(path)
+        old = _data()
+        w.write_imovel(old, COMPLEMENT_EMPTY, AUCTION_URL)
+        return path, old
+
+    def test_updates_cells_still_holding_script_values(self, tmp_path: Path) -> None:
+        path, old = self._written(tmp_path)
+        new = _data(data_2a_praca="2026-06-03", valor_2a_praca="200000")
+        w = open_writer(path)
+        r = w.refresh_imovel(old, new, AUCTION_URL)
+        assert {c.field for c in r.applied} == {"data_2a_praca", "valor_2a_praca"}
+        ws = openpyxl.load_workbook(path)["Judiciais"]
+        f = ROW_MAP["Judiciais"]["fields"]
+        assert ws.cell(row=f["data_2a_praca"], column=FIRST_DATA_COL).value.date() == date(2026, 6, 3)
+        assert ws.cell(row=f["valor_2a_praca"], column=FIRST_DATA_COL).value == 200000.0
+
+    def test_hand_corrected_cell_is_kept(self, tmp_path: Path) -> None:
+        path, old = self._written(tmp_path)
+        wb = openpyxl.load_workbook(path)
+        f = ROW_MAP["Judiciais"]["fields"]
+        wb["Judiciais"].cell(row=f["data_2a_praca"], column=FIRST_DATA_COL, value=datetime(2026, 7, 1))
+        wb.save(path)
+        new = _data(data_2a_praca="2026-06-03")
+        r = open_writer(path).refresh_imovel(old, new, AUCTION_URL)
+        kept = [c for c in r.changes if c.action == "kept_hand"]
+        assert [c.field for c in kept] == ["data_2a_praca"]
+        ws = openpyxl.load_workbook(path)["Judiciais"]
+        assert ws.cell(row=f["data_2a_praca"], column=FIRST_DATA_COL).value.date() == date(2026, 7, 1)
+
+    def test_fills_empty_and_never_blanks(self, tmp_path: Path) -> None:
+        path, old = self._written(tmp_path)
+        new = _data(contribuinte=None, matricula="99999")
+        wb = openpyxl.load_workbook(path)
+        f = ROW_MAP["Judiciais"]["fields"]
+        wb["Judiciais"].cell(row=f["matricula"], column=FIRST_DATA_COL).value = None
+        wb.save(path)
+        r = open_writer(path).refresh_imovel(old, new, AUCTION_URL)
+        actions = {c.field: c.action for c in r.changes}
+        assert actions["matricula"] == "fill"
+        assert "contribuinte" not in actions          # new is null: left as is
+        ws = openpyxl.load_workbook(path)["Judiciais"]
+        assert ws.cell(row=f["contribuinte"], column=FIRST_DATA_COL).value == "009.070.0232-3"
+
+    def test_dry_run_writes_nothing(self, tmp_path: Path) -> None:
+        path, old = self._written(tmp_path)
+        before = path.read_bytes()
+        r = open_writer(path).refresh_imovel(old, _data(valor_2a_praca="1"), AUCTION_URL, dry_run=True)
+        assert [c.field for c in r.applied] == ["valor_2a_praca"]
+        assert path.read_bytes() == before
+
+    def test_unknown_url_returns_none(self, fixture_wb_path: Path) -> None:
+        assert open_writer(fixture_wb_path).refresh_imovel(_data(), _data(), "https://nope") is None

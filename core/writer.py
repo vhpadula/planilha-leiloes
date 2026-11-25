@@ -1,7 +1,7 @@
 import shutil
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import openpyxl
@@ -61,6 +61,42 @@ class WriteResult:
     skipped_fields: dict[str, tuple[object, object]] = field(default_factory=dict)
 
 
+@dataclass
+class FieldChange:
+    field: str
+    cell: str          # e.g. "G10"
+    old: object        # value currently in the cell
+    new: object        # value from the new extraction
+    action: str        # "update" | "fill" | "kept_hand" | "same"
+
+
+@dataclass
+class RefreshResult:
+    aba: str
+    col_idx: int
+    changes: list[FieldChange]
+
+    @property
+    def applied(self) -> list[FieldChange]:
+        return [c for c in self.changes if c.action in ("update", "fill")]
+
+
+def _cell_key(field_key: str, value: object) -> object:
+    """Comparable form of a value as the writer stores it / openpyxl reads it back."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if field_key in _FLOAT_FIELDS:
+        try:
+            return round(float(value), 2)
+        except (TypeError, ValueError):
+            pass
+    return str(value).strip()
+
+
 class StructureMismatch(RuntimeError):
     pass
 
@@ -77,12 +113,13 @@ class Writer:
         # url -> (aba, col) of the leftmost column whose endereço links to that url
         self._url_index: dict[str, tuple[str, int]] = {}
 
-    def open(self) -> None:
+    def open(self, *, backup: bool = True) -> None:
         path = self._settings.planilha_path
         if not path.exists():
             raise FileNotFoundError(f"Planilha not found: {path}")
         self._wb = openpyxl.load_workbook(path)
-        self._backup_once(path)
+        if backup:
+            self._backup_once(path)
         self._build_url_index()
 
     def _backup_once(self, path: Path) -> None:
@@ -226,6 +263,64 @@ class Writer:
             matched_existing=existing is not None,
             skipped_fields=skipped,
         )
+
+    def refresh_imovel(
+        self, old: LeilaoData, new: LeilaoData, url: str, *, dry_run: bool = False
+    ) -> RefreshResult | None:
+        """Update a column already written for `url` with a newer extraction.
+
+        A cell is replaced only when it still holds exactly what the script wrote
+        before (== `old`), so hand-entered or hand-corrected values are never touched.
+        Empty cells are filled. Complement rows (m², IPTU, condomínio) are not handled.
+        Returns None when the url is not in the sheet.
+        """
+        if self._wb is None:
+            raise RuntimeError("Writer not opened")
+        loc = self.find_column(url)
+        if loc is None:
+            return None
+        aba, col = loc
+        self.verify_structure(aba)
+        ws = self._wb[aba]
+        low_conf = low_confidence_fields(new)
+        yellow = PatternFill(fill_type="solid", fgColor=LOW_CONFIDENCE_COLOR)
+        changes: list[FieldChange] = []
+
+        for field_key, row in ROW_MAP[aba]["fields"].items():
+            if field_key in _COMPLEMENT_FIELDS:
+                continue
+            new_v = getattr(new, field_key, None)
+            if new_v is None:
+                continue  # never blank a cell because the new extraction missed it
+            cell = ws.cell(row=row, column=col)
+            cur = _cell_key(field_key, cell.value)
+            new_k = _cell_key(field_key, new_v)
+            ref = f"{get_column_letter(col)}{row}"
+            if cur == new_k:
+                changes.append(FieldChange(field_key, ref, cell.value, new_v, "same"))
+                continue
+            if cur is None:
+                action = "fill"
+            elif cur == _cell_key(field_key, getattr(old, field_key, None)):
+                action = "update"
+            else:
+                changes.append(FieldChange(field_key, ref, cell.value, new_v, "kept_hand"))
+                continue
+            changes.append(FieldChange(field_key, ref, cell.value, new_v, action))
+            if dry_run:
+                continue
+            cell.value = float(new_v) if field_key in _FLOAT_FIELDS else new_v
+            if field_key == "endereco" and cell.hyperlink is None:
+                cell.hyperlink = url
+            if field_key in low_conf:
+                cell.fill = yellow
+            elif cell.fill is not None and str(cell.fill.fgColor.rgb).upper().endswith(LOW_CONFIDENCE_COLOR):
+                cell.fill = PatternFill(fill_type=None)
+
+        result = RefreshResult(aba=aba, col_idx=col, changes=changes)
+        if result.applied and not dry_run:
+            self.save()
+        return result
 
     def save(self) -> None:
         if self._wb is None:
