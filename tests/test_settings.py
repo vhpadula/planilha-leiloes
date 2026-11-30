@@ -1,3 +1,4 @@
+from pathlib import Path
 import pytest
 
 from config.settings import (
@@ -33,10 +34,10 @@ def test_env_overrides_defaults():
         "DB_PATH": "/data/state.db",
         "BROWSER_PROFILE_DIR": "/data/profile",
     })
-    assert str(s.planilha_path) == "/data/sheet.xlsx"
+    assert s.planilha_path == Path("/data/sheet.xlsx")
     assert s.log_level == "DEBUG"
-    assert str(s.db_path) == "/data/state.db"
-    assert str(s.browser_profile_dir) == "/data/profile"
+    assert s.db_path == Path("/data/state.db")
+    assert s.browser_profile_dir == Path("/data/profile")
 
 
 def test_repr_redacts_api_key():

@@ -31,7 +31,6 @@ jobs:
           pip install -r requirements.txt pyinstaller
       - name: Tests
         run: python -m pytest -q
-        continue-on-error: ${{ github.event_name == 'pull_request' }}  # releases need green tests
       - name: Stamp version
         shell: bash
         run: echo "VERSAO = \"$VERSION\"" > app/_version.py
