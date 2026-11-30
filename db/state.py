@@ -137,6 +137,12 @@ class JobStore:
         row = await cursor.fetchone()
         return _row_to_job(row) if row else None
 
+    async def get(self, job_id: int) -> Job | None:
+        conn = self._require()
+        cursor = await conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,))
+        row = await cursor.fetchone()
+        return _row_to_job(row) if row else None
+
     async def get_by_status(self, status: Status) -> list[Job]:
         conn = self._require()
         cursor = await conn.execute(

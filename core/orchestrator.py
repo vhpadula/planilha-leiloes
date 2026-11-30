@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,11 +38,30 @@ def validation_reason(raw_json: str | None, exc: Exception) -> str:
 
 
 @dataclass
+class Progress:
+    """One finished job, reported to the optional on_progress callback (used by the GUI)."""
+    url: str
+    status: str          # final job status: gravado | revisão | removido | erro
+    erro: str | None
+    done: int
+    total: int
+
+
+ProgressCallback = Callable[[Progress], None]
+
+
+def _bar(total: int, desc: str):
+    # A windowed app (PyInstaller --windowed) has no stderr: tqdm would crash writing to None.
+    return tqdm(total=total, desc=desc, unit="leilão", disable=sys.stderr is None)
+
+
+@dataclass
 class RunReport:
     gravado: int
     revisao: int
     erro: int
     total: int
+    removido: int = 0
 
 
 class Orchestrator:
@@ -52,8 +73,12 @@ class Orchestrator:
         extractor: Extractor,
         complementer: Complementer,
         writer: Writer,
+        on_progress: ProgressCallback | None = None,
     ) -> None:
         self._settings = settings
+        self._on_progress = on_progress
+        self._done = 0
+        self._total = 0
         self._store = store
         self._scraper = scraper
         self._extractor = extractor
@@ -71,7 +96,9 @@ class Orchestrator:
         ]
         return await self._store.enqueue(urls)
 
-    async def build_queue_from_spreadsheet(self) -> EnqueueReport:
+    async def build_queue_from_spreadsheet(self, *, only_unfilled: bool = False) -> EnqueueReport:
+        """Queue every hyperlinked endereço. only_unfilled: skip columns whose bairro is
+        already filled (the pipeline always writes bairro, so those were processed before)."""
         planilha_path = self._settings.planilha_path
         if not planilha_path.exists():
             return EnqueueReport(added=0, skipped=0)
@@ -88,7 +115,9 @@ class Orchestrator:
                 if cell.value is None:
                     break
                 if cell.hyperlink and cell.hyperlink.target:
-                    urls.append(cell.hyperlink.target)
+                    bairro = ws.cell(row=cfg["fields"]["bairro"], column=col).value
+                    if not (only_unfilled and bairro not in (None, "")):
+                        urls.append(cell.hyperlink.target)
                 col += 1
         return await self._store.enqueue(urls)
 
@@ -123,6 +152,25 @@ class Orchestrator:
             )
         except Exception as exc:
             logger.debug("could not save page for job %s: %s", job.id, exc)
+
+    # ---- Progress ----
+
+    async def _report(self, job: Job) -> None:
+        """Tell the callback a job finished. Never raises (a UI bug must not stop the run)."""
+        self._done += 1
+        if self._on_progress is None:
+            return
+        try:
+            final = await self._store.get(job.id)
+            self._on_progress(Progress(
+                url=job.url,
+                status=final.status if final else "erro",
+                erro=final.erro if final else None,
+                done=self._done,
+                total=self._total,
+            ))
+        except Exception as exc:
+            logger.debug("progress callback failed: %s", exc)
 
     # ---- Per-job pipeline ----
 
@@ -215,11 +263,22 @@ class Orchestrator:
             async with sem:
                 await self._process_job(job)
 
-        tasks = [asyncio.create_task(bounded(j)) for j in jobs]
-        with tqdm(total=len(jobs), desc="Processando leilões", unit="leilão") as pbar:
-            for done in asyncio.as_completed(tasks):
-                await done
-                pbar.update(1)
+        async def tracked(job: Job) -> None:
+            await bounded(job)
+            await self._report(job)
+
+        tasks = [asyncio.create_task(tracked(j)) for j in jobs]
+        try:
+            with _bar(len(jobs), "Processando leilões") as pbar:
+                for done in asyncio.as_completed(tasks):
+                    await done
+                    pbar.update(1)
+        except asyncio.CancelledError:
+            # Stop button: stop every job before the caller saves the workbook.
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
     async def _run_batch(self, jobs: list[Job]) -> None:
         if not jobs:
@@ -237,7 +296,7 @@ class Orchestrator:
 
         scraped: list[tuple[Job, PageResult]] = []
         tasks = [asyncio.create_task(scrape_one(j)) for j in jobs]
-        with tqdm(total=len(jobs), desc="Scraping (batch)", unit="leilão") as pbar:
+        with _bar(len(jobs), "Scraping (batch)") as pbar:
             for done in asyncio.as_completed(tasks):
                 pair = await done
                 scraped.append(pair)
@@ -275,9 +334,7 @@ class Orchestrator:
         # Phase 3: validate + complement + write each result as it arrives
         url_to_job = {j.url: j for j in batch_jobs}
         url_to_text = dict(batch_items)
-        with tqdm(
-            total=len(extraction_results), desc="Finalizando (batch)", unit="leilão"
-        ) as pbar:
+        with _bar(len(extraction_results), "Finalizando (batch)") as pbar:
             for ext_result in extraction_results:
                 job = url_to_job.get(ext_result.url)
                 if job is None:
@@ -326,15 +383,16 @@ class Orchestrator:
                 finally:
                     pbar.update(1)
 
-    async def run(self, *, batch: bool) -> RunReport:
+    async def run(self, *, batch: bool, backup: bool = True) -> RunReport:
         async with self._scraper:
             self._complementer.set_context(self._scraper._context)
             try:
                 await self._store.reset_in_progress()
                 pending = await self._store.get_by_status("pendente")
                 total = len(pending)
+                self._done, self._total = 0, total
 
-                self._writer.open()
+                self._writer.open(backup=backup)
 
                 use_batch = batch and total > BATCH_THRESHOLD
                 if use_batch:
@@ -348,6 +406,7 @@ class Orchestrator:
                     revisao=summary.get("revisão", 0),
                     erro=summary.get("erro", 0),
                     total=total,
+                    removido=summary.get("removido", 0),
                 )
             finally:
                 try:
