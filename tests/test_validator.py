@@ -206,10 +206,12 @@ class TestCrossFieldRules:
         with pytest.raises(LeilaoValidationError, match="judicial must not have banco"):
             parse_and_validate(json.dumps(obj))
 
-    def test_extrajudicial_without_banco_raises(self):
+    def test_extrajudicial_without_banco_is_accepted(self):
+        # Relaxed in 86074d2: some sites name the bank nowhere (page or edital).
         obj = {**EXTRAJUDICIAL_JSON, "banco": None}
-        with pytest.raises(LeilaoValidationError, match="extrajudicial requires banco"):
-            parse_and_validate(json.dumps(obj))
+        data = parse_and_validate(json.dumps(obj))
+        assert data.tipo == "extrajudicial"
+        assert data.banco is None
 
     def test_extrajudicial_with_processo_raises(self):
         obj = {**EXTRAJUDICIAL_JSON, "processo": "1234-56.2020.8.26.0100"}
@@ -298,3 +300,39 @@ class TestLowConfidenceFields:
         assert "endereco" in result
         assert "processo" in result
         assert "banco" not in result  # banco is None for judicial
+
+
+class TestNormalization:
+    @pytest.mark.parametrize("raw,expected", [
+        ("R. Dr. Rafael de Barros, 174", "Rua Doutor Rafael de Barros, 174"),
+        ("Av. Brig. Luís Antônio, 388", "Avenida Brigadeiro Luís Antônio, 388"),
+        ("Al. Jaú, 527", "Alameda Jaú, 527"),
+        ("R Bela Cintra, 188", "Rua Bela Cintra, 188"),
+        ("Rua Cel. Melo de Oliveira, 58", "Rua Coronel Melo de Oliveira, 58"),
+        ("Alameda Barão de Limeira, 1.250", "Alameda Barão de Limeira, 1.250"),
+        ("Rua Pe. João Manoel, 1229", "Rua Padre João Manoel, 1229"),
+        ("Rua Doutor Arnaldo, 10", "Rua Doutor Arnaldo, 10"),
+        ("Rua Sen. Cesar Lacerda de Vergueiro, 418", "Rua Senador Cesar Lacerda de Vergueiro, 418"),
+    ])
+    def test_expand_address(self, raw, expected):
+        from core.validator import expand_address
+        assert expand_address(raw) == expected
+
+    @pytest.mark.parametrize("raw,expected", [
+        ("40.802", "40802"), ("499.887", "499887"), ("6712", "6712"), ("1.234.567", "1234567"),
+        ("86.250 (Apto 21), 86.251 (Vaga 7)", "86.250 (Apto 21), 86.251 (Vaga 7)"),
+        ("21.987 (apto) / 22.037 (box)", "21.987 (apto) / 22.037 (box)"),
+    ])
+    def test_normalize_matricula(self, raw, expected):
+        from core.validator import normalize_matricula
+        assert normalize_matricula(raw) == expected
+
+
+class TestOptionalArea:
+    def test_missing_area_is_accepted(self):
+        import json
+        from core.validator import parse_and_validate
+        obj = {**JUDICIAL_JSON, "area_util": None}
+        data = parse_and_validate(json.dumps(obj))
+        assert data.area_util is None
+        assert data.endereco

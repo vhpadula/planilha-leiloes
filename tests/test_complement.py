@@ -1,5 +1,5 @@
-"""Tests for core/complement.py — no live portals, no live browser."""
-from pathlib import Path
+"""Tests for core/complement.py — fake browser serving QuintoAndar-shaped __NEXT_DATA__."""
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -7,554 +7,191 @@ import pytest
 from core.complement import (
     ComplementData,
     Complementer,
-    OLXAdapter,
-    PrefeituraSpAdapter,
-    QuintoAndarAdapter,
-    VivaRealAdapter,
-    bairro_matches,
-    parse_brl,
+    extract_next_data,
+    normalize,
+    price_per_m2,
+    slugify,
+    split_endereco,
 )
 
-FIXTURES = Path(__file__).parent / "fixtures" / "portals"
+QA = "https://www.quintoandar.com.br"
+STREET_URL = f"{QA}/comprar/imovel/rua-guaianases-campos-eliseos-sao-paulo-sp-brasil"
+BAIRRO_URL = f"{QA}/comprar/imovel/campos-eliseos-sao-paulo-sp-brasil/apartamento"
 
 
-def load_fixture(name: str) -> str:
-    return (FIXTURES / name).read_text(encoding="utf-8")
+def page_html(initial_state: dict) -> str:
+    data = {"props": {"pageProps": {"initialState": initial_state}}}
+    return f'<html><script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script></html>'
 
 
-def make_page(html: str = "") -> MagicMock:
+def search_html(houses: list[dict]) -> str:
+    return page_html({"houses": {str(h["id"]): h for h in houses} | {"numberOfListingsViewed": 0}})
+
+
+def detail_html(number: int, condo: float, iptu: float, area: float, iptu_type: str = "Normal") -> str:
+    return page_html({"house": {"houseInfo": {
+        "area": area, "condoPrice": condo, "iptu": iptu, "iptuType": iptu_type,
+        "condominium": {"address": "Rua Guaianases", "number": number},
+    }}})
+
+
+def house(id_, price, area, street="Rua Guaianases", bairro="Campos Elíseos", type_="Apartamento"):
+    return {"id": id_, "salePrice": price, "area": area, "type": type_,
+            "address": {"address": street, "city": "São Paulo"}, "neighbourhood": bairro}
+
+
+def fake_context(pages: dict[str, str]):
+    """Browser context whose page serves html by url (unknown url -> empty page)."""
     page = MagicMock()
-    page.goto = AsyncMock()
-    page.content = AsyncMock(return_value=html)
+    state = {"url": None}
+    page.visited = []
+
+    async def goto(url, **_):
+        state["url"] = url
+        page.visited.append(url)
+
+    page.goto = AsyncMock(side_effect=goto)
+    page.content = AsyncMock(side_effect=lambda: pages.get(state["url"], "<html></html>"))
     page.close = AsyncMock()
-    return page
-
-
-def make_settings() -> MagicMock:
-    s = MagicMock()
-    s.browser_profile_dir = "/tmp/test_profile"
-    return s
-
-
-# ---- Task 1.1: parse_brl ----
-
-
-class TestParseBrl:
-    def test_full_br_format(self):
-        assert parse_brl("R$ 1.234,56") == 1234.56
-
-    def test_no_cents(self):
-        assert parse_brl("R$ 800") == 800.0
-
-    def test_thousands_only(self):
-        assert parse_brl("R$ 2.500") == 2500.0
-
-    def test_em_dash_returns_none(self):
-        assert parse_brl("—") is None
-
-    def test_hyphen_returns_none(self):
-        assert parse_brl("-") is None
-
-    def test_en_dash_returns_none(self):
-        assert parse_brl("–") is None
-
-    def test_empty_string_returns_none(self):
-        assert parse_brl("") is None
-
-    def test_none_input_returns_none(self):
-        assert parse_brl(None) is None  # type: ignore[arg-type]
-
-    def test_plain_number(self):
-        assert parse_brl("600") == 600.0
-
-    def test_comma_decimal(self):
-        assert parse_brl("186.354,83") == 186354.83
-
-    def test_small_value_with_comma(self):
-        assert parse_brl("150,00") == 150.0
-
-
-# ---- Task 1.1: bairro_matches ----
-
-
-class TestBairroMatches:
-    def test_exact_match(self):
-        assert bairro_matches("Consolação", "Consolação") is True
-
-    def test_accent_insensitive(self):
-        assert bairro_matches("Consolação", "consolacao") is True
-
-    def test_case_insensitive(self):
-        assert bairro_matches("CONSOLAÇÃO", "consolação") is True
-
-    def test_mismatch(self):
-        assert bairro_matches("Pinheiros", "Consolação") is False
-
-    def test_empty_strings(self):
-        assert bairro_matches("", "") is True
-
-    def test_partial_does_not_match(self):
-        assert bairro_matches("Consolação Sul", "Consolação") is False
-
-    def test_with_accents_cedilla(self):
-        assert bairro_matches("Itaim Bibi", "itaim bibi") is True
-
-
-# ---- Task 2.1: QuintoAndarAdapter ----
-
-
-class TestQuintoAndarAdapter:
-    @pytest.mark.asyncio
-    async def test_returns_complement_data_on_match(self):
-        html = load_fixture("quintoandar_listing.html")
-        page = make_page(html)
-        adapter = QuintoAndarAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is not None
-        assert result.valor_m2 is not None
-        assert result.iptu == 150.0
-        assert result.condominio == 600.0
-        assert result.sources.get("iptu") == "quintoandar"
-        assert result.sources.get("condominio") == "quintoandar"
-
-    @pytest.mark.asyncio
-    async def test_valor_m2_computed_from_price_and_area(self):
-        html = load_fixture("quintoandar_listing.html")
-        page = make_page(html)
-        adapter = QuintoAndarAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is not None
-        # price=2800, area=67 → 2800/67 ≈ 41.79
-        expected = round(2800 / 67, 2)
-        assert result.valor_m2 == pytest.approx(expected, rel=1e-3)
-
-    @pytest.mark.asyncio
-    async def test_returns_none_on_bairro_mismatch(self):
-        html = load_fixture("quintoandar_wrong_bairro.html")
-        page = make_page(html)
-        adapter = QuintoAndarAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_when_no_card(self):
-        page = make_page("<html><body><p>Sem resultados</p></body></html>")
-        adapter = QuintoAndarAdapter()
-
-        result = await adapter.search(page, "Rua A, 1", "Consolação")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_on_goto_timeout(self):
-        from playwright.async_api import TimeoutError as PlaywrightTimeout
-
-        page = make_page()
-        page.goto = AsyncMock(side_effect=PlaywrightTimeout("timeout"))
-        adapter = QuintoAndarAdapter()
-
-        result = await adapter.search(page, "Rua A, 1", "Consolação")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_when_page_is_none(self):
-        adapter = QuintoAndarAdapter()
-
-        result = await adapter.search(None, "Rua A, 1", "Consolação")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_sources_keyed_by_adapter_name(self):
-        html = load_fixture("quintoandar_listing.html")
-        page = make_page(html)
-        adapter = QuintoAndarAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is not None
-        for field_name, src in result.sources.items():
-            assert src == "quintoandar"
-
-
-# ---- Task 2.1: VivaRealAdapter ----
-
-
-class TestVivaRealAdapter:
-    @pytest.mark.asyncio
-    async def test_returns_complement_data_on_match(self):
-        html = load_fixture("vivareal_listing.html")
-        page = make_page(html)
-        adapter = VivaRealAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is not None
-        assert result.iptu == 200.0
-        assert result.condominio == 700.0
-        assert result.valor_m2 is not None
-
-    @pytest.mark.asyncio
-    async def test_valor_m2_computed_from_price_and_area(self):
-        html = load_fixture("vivareal_listing.html")
-        page = make_page(html)
-        adapter = VivaRealAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is not None
-        # price=2500, area=65 → 2500/65 ≈ 38.46
-        expected = round(2500 / 65, 2)
-        assert result.valor_m2 == pytest.approx(expected, rel=1e-3)
-
-    @pytest.mark.asyncio
-    async def test_returns_none_on_bairro_mismatch(self):
-        html = load_fixture("vivareal_wrong_bairro.html")
-        page = make_page(html)
-        adapter = VivaRealAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_when_no_article(self):
-        page = make_page("<html><body><p>Sem resultados</p></body></html>")
-        adapter = VivaRealAdapter()
-
-        result = await adapter.search(page, "Rua A, 1", "Consolação")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_on_exception(self):
-        page = make_page()
-        page.goto = AsyncMock(side_effect=RuntimeError("boom"))
-        adapter = VivaRealAdapter()
-
-        result = await adapter.search(page, "Rua A, 1", "Consolação")
-
-        assert result is None
-
-
-# ---- Task 2.1: OLXAdapter ----
-
-
-class TestOLXAdapter:
-    @pytest.mark.asyncio
-    async def test_returns_complement_data_on_match(self):
-        html = load_fixture("olx_listing.html")
-        page = make_page(html)
-        adapter = OLXAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is not None
-        assert result.iptu == 100.0
-        assert result.condominio == 450.0
-        assert result.valor_m2 is not None
-
-    @pytest.mark.asyncio
-    async def test_valor_m2_computed_from_price_and_area(self):
-        html = load_fixture("olx_listing.html")
-        page = make_page(html)
-        adapter = OLXAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is not None
-        # price=1800, area=60 → 1800/60 = 30.0
-        assert result.valor_m2 == pytest.approx(30.0, rel=1e-3)
-
-    @pytest.mark.asyncio
-    async def test_returns_none_on_bairro_mismatch(self):
-        html = load_fixture("olx_wrong_bairro.html")
-        page = make_page(html)
-        adapter = OLXAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_when_page_is_none(self):
-        adapter = OLXAdapter()
-
-        result = await adapter.search(None, "Rua A, 1", "Consolação")
-
-        assert result is None
-
-
-# ---- Task 2.2: PrefeituraSpAdapter ----
-
-
-class TestPrefeituraSpAdapter:
-    @pytest.mark.asyncio
-    async def test_returns_monthly_iptu(self):
-        html = load_fixture("prefeitura_sp_iptu.html")
-        page = make_page(html)
-        adapter = PrefeituraSpAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is not None
-        # Annual IPTU = 1890.00 → monthly = 1890 / 12 = 157.5
-        assert result.iptu == pytest.approx(157.5, rel=1e-3)
-
-    @pytest.mark.asyncio
-    async def test_only_provides_iptu_field(self):
-        html = load_fixture("prefeitura_sp_iptu.html")
-        page = make_page(html)
-        adapter = PrefeituraSpAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is not None
-        assert result.valor_m2 is None
-        assert result.condominio is None
-        assert "iptu" in result.sources
-        assert "valor_m2" not in result.sources
-        assert "condominio" not in result.sources
-
-    @pytest.mark.asyncio
-    async def test_source_name_is_prefeitura_sp(self):
-        html = load_fixture("prefeitura_sp_iptu.html")
-        page = make_page(html)
-        adapter = PrefeituraSpAdapter()
-
-        result = await adapter.search(page, "Rua das Flores, 123", "Consolação")
-
-        assert result is not None
-        assert result.sources["iptu"] == "prefeitura_sp"
-
-    @pytest.mark.asyncio
-    async def test_returns_none_when_no_valor_iptu_element(self):
-        page = make_page("<html><body><p>Sem resultado</p></body></html>")
-        adapter = PrefeituraSpAdapter()
-
-        result = await adapter.search(page, "Rua A, 1", "Consolação")
-
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_on_exception(self):
-        page = make_page()
-        page.goto = AsyncMock(side_effect=RuntimeError("network error"))
-        adapter = PrefeituraSpAdapter()
-
-        result = await adapter.search(page, "Rua A, 1", "Consolação")
-
-        assert result is None
-
-
-# ---- Task 3.1: Complementer.enrich ----
-
-
-def make_stub_adapter(name: str, result: object):
-    """Create a stub adapter that returns a fixed result."""
-    adapter = MagicMock()
-    adapter.name = name
-    adapter.search = AsyncMock(return_value=result)
-    return adapter
-
-
-def make_complementer(adapters: dict) -> Complementer:
-    settings = make_settings()
-    return Complementer(settings=settings, browser_context=None, adapters=adapters)
-
-
-class TestComplementerEnrich:
-    @pytest.mark.asyncio
-    async def test_fills_all_fields_from_first_source(self):
-        data = ComplementData(valor_m2=40.0, iptu=100.0, condominio=500.0,
-                              sources={"valor_m2": "qa", "iptu": "qa", "condominio": "qa"})
-        adapters = {
-            "quintoandar": make_stub_adapter("quintoandar", data),
-            "vivareal": make_stub_adapter("vivareal", None),
-            "olx": make_stub_adapter("olx", None),
-            "prefeitura_sp": make_stub_adapter("prefeitura_sp", None),
-        }
-        comp = make_complementer(adapters)
-
-        result = await comp.enrich("Rua A, 1", "Consolação")
-
-        assert result.valor_m2 == 40.0
-        assert result.iptu == 100.0
-        assert result.condominio == 500.0
-        assert "busca manual" not in result.sources.values()
-
-    @pytest.mark.asyncio
-    async def test_continues_cascade_when_first_source_returns_none(self):
-        partial = ComplementData(valor_m2=38.0, sources={"valor_m2": "vivareal"})
-        adapters = {
-            "quintoandar": make_stub_adapter("quintoandar", None),
-            "vivareal": make_stub_adapter("vivareal", partial),
-            "olx": make_stub_adapter("olx", None),
-            "prefeitura_sp": make_stub_adapter("prefeitura_sp", None),
-        }
-        comp = make_complementer(adapters)
-
-        result = await comp.enrich("Rua A, 1", "Consolação")
-
-        assert result.valor_m2 == 38.0
-        assert result.sources["valor_m2"] == "vivareal"
-        assert result.sources.get("iptu") == "busca manual"
-        assert result.sources.get("condominio") == "busca manual"
-
-    @pytest.mark.asyncio
-    async def test_merges_fields_from_multiple_sources(self):
-        qa_data = ComplementData(
-            valor_m2=40.0, condominio=600.0,
-            sources={"valor_m2": "quintoandar", "condominio": "quintoandar"},
-        )
-        pref_data = ComplementData(
-            iptu=157.5, sources={"iptu": "prefeitura_sp"}
-        )
-        adapters = {
-            "quintoandar": make_stub_adapter("quintoandar", qa_data),
-            "vivareal": make_stub_adapter("vivareal", None),
-            "olx": make_stub_adapter("olx", None),
-            "prefeitura_sp": make_stub_adapter("prefeitura_sp", pref_data),
-        }
-        comp = make_complementer(adapters)
-
-        result = await comp.enrich("Rua A, 1", "Consolação")
-
-        assert result.valor_m2 == 40.0
-        assert result.iptu == 157.5
-        assert result.condominio == 600.0
-        assert "busca manual" not in result.sources.values()
-
-    @pytest.mark.asyncio
-    async def test_unfound_fields_marked_busca_manual(self):
-        adapters = {
-            "quintoandar": make_stub_adapter("quintoandar", None),
-            "vivareal": make_stub_adapter("vivareal", None),
-            "olx": make_stub_adapter("olx", None),
-            "prefeitura_sp": make_stub_adapter("prefeitura_sp", None),
-        }
-        comp = make_complementer(adapters)
-
-        result = await comp.enrich("Rua A, 1", "Consolação")
-
-        assert result.valor_m2 is None
-        assert result.iptu is None
-        assert result.condominio is None
-        assert result.sources["valor_m2"] == "busca manual"
-        assert result.sources["iptu"] == "busca manual"
-        assert result.sources["condominio"] == "busca manual"
-
-    @pytest.mark.asyncio
-    async def test_throwing_adapter_is_swallowed(self):
-        boom = MagicMock()
-        boom.name = "quintoandar"
-        boom.search = AsyncMock(side_effect=RuntimeError("crash"))
-        adapters = {
-            "quintoandar": boom,
-            "vivareal": make_stub_adapter("vivareal", None),
-            "olx": make_stub_adapter("olx", None),
-            "prefeitura_sp": make_stub_adapter("prefeitura_sp", None),
-        }
-        comp = make_complementer(adapters)
-
-        result = await comp.enrich("Rua A, 1", "Consolação")
-
-        assert isinstance(result, ComplementData)
-
-    @pytest.mark.asyncio
-    async def test_enrich_never_raises(self):
-        boom = MagicMock()
-        boom.name = "quintoandar"
-        boom.search = AsyncMock(side_effect=Exception("unexpected"))
-        comp = make_complementer({"quintoandar": boom, "vivareal": boom,
-                                   "olx": boom, "prefeitura_sp": boom})
-
-        result = await comp.enrich("Rua A, 1", "Consolação")
-
-        assert isinstance(result, ComplementData)
-
-    @pytest.mark.asyncio
-    async def test_stops_cascade_when_all_fields_filled(self):
-        full_data = ComplementData(
-            valor_m2=40.0, iptu=100.0, condominio=500.0,
-            sources={"valor_m2": "qa", "iptu": "qa", "condominio": "qa"},
-        )
-        vivareal_stub = make_stub_adapter("vivareal", full_data)
-        adapters = {
-            "quintoandar": make_stub_adapter("quintoandar", full_data),
-            "vivareal": vivareal_stub,
-            "olx": make_stub_adapter("olx", None),
-            "prefeitura_sp": make_stub_adapter("prefeitura_sp", None),
-        }
-        comp = make_complementer(adapters)
-
-        await comp.enrich("Rua A, 1", "Consolação")
-
-        # vivareal should NOT be called since all fields were filled by quintoandar
-        vivareal_stub.search.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_prefeitura_sp_only_fills_iptu(self):
-        pref_data = ComplementData(
-            valor_m2=99.0, iptu=200.0, condominio=999.0,
-            sources={"valor_m2": "prefeitura_sp", "iptu": "prefeitura_sp",
-                     "condominio": "prefeitura_sp"},
-        )
-        adapters = {
-            "quintoandar": make_stub_adapter("quintoandar", None),
-            "vivareal": make_stub_adapter("vivareal", None),
-            "olx": make_stub_adapter("olx", None),
-            "prefeitura_sp": make_stub_adapter("prefeitura_sp", pref_data),
-        }
-        comp = make_complementer(adapters)
-
-        result = await comp.enrich("Rua A, 1", "Consolação")
-
-        # Even if prefeitura_sp returns valor_m2 and condominio, only iptu is taken
-        assert result.iptu == 200.0
-        assert result.valor_m2 is None
-        assert result.condominio is None
-        assert result.sources["valor_m2"] == "busca manual"
-        assert result.sources["condominio"] == "busca manual"
-
-    @pytest.mark.asyncio
-    async def test_first_source_fills_field_second_does_not_overwrite(self):
-        qa_data = ComplementData(
-            valor_m2=40.0, iptu=100.0, condominio=500.0,
-            sources={"valor_m2": "quintoandar", "iptu": "quintoandar",
-                     "condominio": "quintoandar"},
-        )
-        vr_data = ComplementData(
-            valor_m2=99.0, iptu=999.0, condominio=9999.0,
-            sources={"valor_m2": "vivareal", "iptu": "vivareal", "condominio": "vivareal"},
-        )
-        adapters = {
-            "quintoandar": make_stub_adapter("quintoandar", qa_data),
-            "vivareal": make_stub_adapter("vivareal", vr_data),
-            "olx": make_stub_adapter("olx", None),
-            "prefeitura_sp": make_stub_adapter("prefeitura_sp", None),
-        }
-        comp = make_complementer(adapters)
-
-        result = await comp.enrich("Rua A, 1", "Consolação")
-
-        # quintoandar wins — vivareal values should not appear
-        assert result.valor_m2 == 40.0
-        assert result.iptu == 100.0
-        assert result.condominio == 500.0
-        assert all(v == "quintoandar" for v in result.sources.values())
-
-    @pytest.mark.asyncio
-    async def test_returns_complement_data_instance_always(self):
-        comp = make_complementer({})
-
-        result = await comp.enrich("Rua A, 1", "Consolação")
-
-        assert isinstance(result, ComplementData)
+    ctx = MagicMock()
+    ctx.new_page = AsyncMock(return_value=page)
+    return ctx, page
+
+
+STREET_HOUSES = [
+    house(1, 300_000, 50),   # 6000/m²
+    house(2, 400_000, 50),   # 8000/m²
+    house(3, 350_000, 50),   # 7000/m²
+    house(4, 900_000, 60, street="Rua Outra"),        # other street: ignored
+    house(5, 2_000_000, 100, type_="Casa"),            # house: ignored for apartments
+]
+
+
+# ---- pure helpers ----
+
+class TestHelpers:
+    @pytest.mark.parametrize("endereco,expected", [
+        ("Rua Guaianases, 1003", ("Rua Guaianases", 1003)),
+        ("Alameda Barão de Limeira, 1.250", ("Alameda Barão de Limeira", 1250)),
+        ("Rua Roquete Pinto, nº 199", ("Rua Roquete Pinto", 199)),
+        ("Rua Vieira de Morais, 637, 647 e 657", ("Rua Vieira de Morais", 637)),
+        ("Avenida Angélica, 430 / Alameda Barros, 376", ("Avenida Angélica", 430)),
+        ("Rua Sem Número", ("Rua Sem Número", None)),
+    ])
+    def test_split_endereco(self, endereco, expected):
+        assert split_endereco(endereco) == expected
+
+    def test_slugify_expands_abbreviations_and_accents(self):
+        assert slugify("R. Dr. Rafael de Barros") == "rua-doutor-rafael-de-barros"
+        assert slugify("Campos Elíseos") == "campos-eliseos"
+        assert slugify("Al. Jaú") == "alameda-jau"
+
+    def test_normalize_matches_abbreviated_and_full(self):
+        assert normalize("R. Havaí") == normalize("Rua Havai")
+
+    def test_extract_next_data(self):
+        assert extract_next_data(page_html({"x": 1}))["props"]["pageProps"]["initialState"] == {"x": 1}
+        assert extract_next_data("<html>no data</html>") is None
+
+    def test_price_per_m2_filters(self):
+        hs = [house(1, 300_000, 50), house(2, 0, 50), house(3, 100_000, 5), house(4, 1e6, 100, type_="Casa")]
+        assert price_per_m2(hs, exclude_houses=True) == [6000.0]
+        assert len(price_per_m2(hs, exclude_houses=False)) == 2
+
+
+# ---- enrich ----
+
+@pytest.mark.asyncio
+class TestEnrich:
+    async def test_street_median_and_same_building(self):
+        ctx, page = fake_context({
+            STREET_URL: search_html(STREET_HOUSES),
+            f"{QA}/imovel/1/comprar": detail_html(number=67, condo=500, iptu=40, area=50),     # other building
+            f"{QA}/imovel/2/comprar": detail_html(number=1003, condo=600, iptu=80, area=50),   # same building
+        })
+        r = await Complementer(MagicMock(), ctx).enrich("Rua Guaianases, 1003", "Campos Elíseos", 25, "124")
+        assert r.valor_m2 == 7000.0
+        assert "rua" in r.sources["valor_m2"]
+        # same building, scaled by area 25/50
+        assert r.condominio == 300.0
+        assert r.iptu == 40.0
+        assert "prédio" in r.sources["condominio"]
+        page.close.assert_awaited()
+
+    async def test_no_same_building_leaves_condo_iptu_blank(self):
+        ctx, _ = fake_context({
+            STREET_URL: search_html(STREET_HOUSES),
+            f"{QA}/imovel/1/comprar": detail_html(number=67, condo=500, iptu=40, area=50),
+        })
+        r = await Complementer(MagicMock(), ctx).enrich("Rua Guaianases, 1003", "Campos Elíseos", 50, "1")
+        assert r.valor_m2 == 7000.0
+        assert r.condominio is None and r.iptu is None
+        assert r.sources["condominio"] == "busca manual"
+
+    async def test_few_street_listings_falls_back_to_bairro(self):
+        ctx, page = fake_context({
+            STREET_URL: search_html([house(1, 300_000, 50)]),
+            BAIRRO_URL: search_html([
+                house(11, 500_000, 50, street="Rua A"),
+                house(12, 500_000, 50, street="Rua B"),
+                house(13, 500_000, 50, street="Rua C"),
+                house(14, 1, 50, street="Rua D", bairro="Bela Vista"),  # other bairro: ignored
+            ]),
+        })
+        r = await Complementer(MagicMock(), ctx).enrich("Rua Guaianases, 1003", "Campos Elíseos", 50, "1")
+        assert r.valor_m2 == 10000.0
+        assert "bairro" in r.sources["valor_m2"]
+        assert BAIRRO_URL in page.visited
+
+    async def test_isento_iptu_is_zero_not_informed_is_blank(self):
+        ctx, _ = fake_context({
+            STREET_URL: search_html(STREET_HOUSES),
+            f"{QA}/imovel/1/comprar": detail_html(number=1003, condo=500, iptu=0, area=50, iptu_type="Isento"),
+        })
+        r = await Complementer(MagicMock(), ctx).enrich("Rua Guaianases, 1003", "Campos Elíseos", 50, "1")
+        assert r.iptu == 0.0
+
+        ctx, _ = fake_context({
+            STREET_URL: search_html(STREET_HOUSES),
+            f"{QA}/imovel/1/comprar": detail_html(number=1003, condo=500, iptu=0, area=50, iptu_type="NaoExiste"),
+        })
+        r = await Complementer(MagicMock(), ctx).enrich("Rua Guaianases, 1003", "Campos Elíseos", 50, "1")
+        assert r.iptu is None
+        assert r.condominio == 500.0
+
+    async def test_no_context_returns_blank(self):
+        r = await Complementer(MagicMock(), None).enrich("Rua A, 1", "Consolação")
+        assert isinstance(r, ComplementData)
+        assert (r.valor_m2, r.iptu, r.condominio) == (None, None, None)
+
+    async def test_page_errors_never_raise(self):
+        ctx, page = fake_context({})
+        page.goto = AsyncMock(side_effect=TimeoutError("boom"))
+        r = await Complementer(MagicMock(), ctx).enrich("Rua A, 1", "Consolação", 50, "1")
+        assert (r.valor_m2, r.iptu, r.condominio) == (None, None, None)
+
+    async def test_new_page_failure_never_raises(self):
+        ctx = MagicMock()
+        ctx.new_page = AsyncMock(side_effect=RuntimeError("browser gone"))
+        r = await Complementer(MagicMock(), ctx).enrich("Rua A, 1", "Consolação")
+        assert r.valor_m2 is None
+
+
+class TestSameName:
+    @pytest.mark.parametrize("a,b", [
+        ("Avenida Brigadeiro Luiz Antônio", "Avenida Brigadeiro Luís Antônio"),
+        ("Rua Havaí", "R. Havai"),
+        ("Chácara Santo Antônio", "Chacara Santo Antonio"),
+    ])
+    def test_variants_match(self, a, b):
+        from core.complement import same_name
+        assert same_name(a, b)
+
+    @pytest.mark.parametrize("a,b", [
+        ("Rua Guaianases", "Rua Outra"),
+        ("Alameda Jaú", "Alameda Itu"),
+        ("Bela Vista", "Vila Mariana"),
+    ])
+    def test_different_names_do_not_match(self, a, b):
+        from core.complement import same_name
+        assert not same_name(a, b)

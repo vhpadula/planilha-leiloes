@@ -1,6 +1,7 @@
+import re
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -13,6 +14,7 @@ Status = Literal[
     "complementando",
     "gravado",
     "revisão",
+    "removido",   # auction page no longer exists (404 / lot removed); not retried by default
     "erro",
 ]
 
@@ -32,6 +34,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 """
+
+
+def clean_url(url: str) -> str:
+    """URLs never contain whitespace; a terminal-wrapped paste does ("...?a=1<newline>  &b=2")."""
+    return re.sub(r"\s+", "", url or "")
 
 
 @dataclass
@@ -57,11 +64,11 @@ class EnqueueReport:
 def _row_to_job(row: aiosqlite.Row) -> Job:
     def _dt(val: str | None) -> datetime:
         if val is None:
-            return datetime.utcnow()
+            return datetime.now(timezone.utc).replace(tzinfo=None)
         try:
             return datetime.fromisoformat(val)
         except ValueError:
-            return datetime.utcnow()
+            return datetime.now(timezone.utc).replace(tzinfo=None)
 
     return Job(
         id=row["id"],
@@ -105,7 +112,9 @@ class JobStore:
         seen: set[str] = set()
         added = 0
         skipped = 0
-        for url in urls:
+        for url in map(clean_url, urls):
+            if not url:
+                continue
             if url in seen:
                 skipped += 1
                 continue
@@ -170,11 +179,12 @@ class JobStore:
         if cursor.rowcount == 0:
             raise KeyError(f"No job with id={job_id}")
 
-    async def set_col_idx(self, job_id: int, col_idx: int) -> None:
+    async def set_col_idx(self, job_id: int, col_idx: int, aba: str | None = None) -> None:
         conn = self._require()
         cursor = await conn.execute(
-            "UPDATE jobs SET col_idx = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (col_idx, job_id),
+            "UPDATE jobs SET col_idx = ?, aba = COALESCE(?, aba), "
+            "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (col_idx, aba, job_id),
         )
         await conn.commit()
         if cursor.rowcount == 0:
@@ -214,6 +224,29 @@ class JobStore:
             )
             row = await cursor2.fetchone()
         return row["tentativas"]
+
+    async def requeue(
+        self,
+        status: str = "revisão",
+        error_contains: str | None = None,
+        url_contains: str | None = None,
+    ) -> int:
+        """Put jobs back to 'pendente' (clearing the error) so the next run retries them."""
+        conn = self._require()
+        sql = "UPDATE jobs SET status = 'pendente', erro = NULL, updated_at = CURRENT_TIMESTAMP WHERE 1=1"
+        params: list[str] = []
+        if status != "all":
+            sql += " AND status = ?"
+            params.append(status)
+        if error_contains:
+            sql += " AND erro LIKE ?"
+            params.append(f"%{error_contains}%")
+        if url_contains:
+            sql += " AND url LIKE ?"
+            params.append(f"%{url_contains}%")
+        cursor = await conn.execute(sql, params)
+        await conn.commit()
+        return cursor.rowcount
 
     async def reset_in_progress(self) -> int:
         conn = self._require()

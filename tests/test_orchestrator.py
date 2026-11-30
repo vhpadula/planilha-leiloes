@@ -64,8 +64,8 @@ def make_job(
         tentativas=0,
         json_result=None,
         erro=None,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
     )
 
 
@@ -364,6 +364,20 @@ class TestProcessJob:
 
         store.set_status.assert_any_call(job.id, "revisão")
         extractor.extract_one.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_gone_sets_removido_no_extraction_no_retry(self, tmp_path: Path) -> None:
+        orch, store, scraper, extractor, *_ = make_orchestrator(tmp_path=tmp_path)
+        job = make_job(1)
+        scraper.fetch = AsyncMock(return_value=PageResult(
+            url=job.url, text=None, status="gone", block_reason="HTTP 404"))
+
+        await orch._process_job(job)
+
+        store.set_status.assert_any_call(job.id, "removido")
+        store.record_error.assert_any_call(job.id, "removido: HTTP 404")
+        extractor.extract_one.assert_not_called()
+        assert scraper.fetch.await_count == 1
 
     @pytest.mark.asyncio
     async def test_blocked_no_retry(self, tmp_path: Path) -> None:
@@ -760,3 +774,23 @@ class TestRunSingle:
 
         writer.save.assert_called()
         writer.close.assert_called()
+
+
+class TestDiagnostics:
+    def test_validation_reason_empty_extraction(self) -> None:
+        from core.orchestrator import validation_reason
+        raw = '{"tipo": null, "endereco": null, "bairro": null}'
+        assert validation_reason(raw, ValueError("x")).startswith("no property data in page")
+
+    def test_validation_reason_partial_keeps_detail(self) -> None:
+        from core.orchestrator import validation_reason
+        raw = '{"tipo": "judicial", "endereco": "Rua A, 1", "bairro": null}'
+        assert validation_reason(raw, ValueError("bairro missing")) == "validation: bairro missing"
+
+    def test_save_page_writes_file(self, tmp_path: Path) -> None:
+        orch, *_ = make_orchestrator(tmp_path=tmp_path)
+        orch._settings = MagicMock(db_path=tmp_path / "leiloes.db")
+        job = make_job(7)
+        orch._save_page(job, "texto da página", '{"tipo": null}')
+        content = (tmp_path / ".cache" / "pages" / "7.txt").read_text(encoding="utf-8")
+        assert job.url in content and "texto da página" in content and '"tipo": null' in content

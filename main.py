@@ -35,6 +35,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="Show queue status summary")
 
+    rq = sub.add_parser(
+        "requeue",
+        help="Put jobs back in the queue (default: all in 'revisão')",
+        description="Examples: requeue | requeue --error timed | requeue --url 56713 --status gravado",
+    )
+    rq.add_argument("--status", default="revisão",
+                    help="which jobs: revisão (default), gravado, erro, or all")
+    rq.add_argument("--error", metavar="TEXT", help="only jobs whose error contains TEXT")
+    rq.add_argument("--url", metavar="TEXT", help="only jobs whose URL contains TEXT")
+
     return parser
 
 
@@ -64,6 +74,12 @@ async def cmd_run(orch: Orchestrator, *, batch: bool, url: str | None) -> int:
             f"Done — gravado: {report.gravado}, revisão: {report.revisao}, "
             f"erro: {report.erro}, total: {report.total}"
         )
+    return 0
+
+
+async def cmd_requeue(store: JobStore, *, status: str, error: str | None, url: str | None) -> int:
+    n = await store.requeue(status=status, error_contains=error, url_contains=url)
+    print(f"{n} job(s) back in the queue. Run: python main.py run --batch")
     return 0
 
 
@@ -111,6 +127,8 @@ def main(argv: list[str] | None = None) -> int:
                 return await cmd_queue(orch, Path(args.links) if args.links else None)
             elif args.command == "run":
                 return await cmd_run(orch, batch=args.batch, url=args.url)
+            elif args.command == "requeue":
+                return await cmd_requeue(store, status=args.status, error=args.error, url=args.url)
             else:  # status
                 return await cmd_status(store)
         finally:

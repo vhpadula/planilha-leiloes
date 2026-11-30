@@ -20,9 +20,19 @@ from core.extractor import Extractor
 from core.scraper import PageResult, Scraper
 from core.validator import LeilaoValidationError, parse_and_validate
 from core.writer import CellOccupied, StructureMismatch, Writer
-from db.state import EnqueueReport, Job, JobStore
+from db.state import clean_url, EnqueueReport, Job, JobStore
 
 logger = logging.getLogger(__name__)
+
+
+def validation_reason(raw_json: str | None, exc: Exception) -> str:
+    """Short, readable reason for a failed extraction."""
+    from core.validator import try_parse_json
+
+    obj = try_parse_json(raw_json or "") or {}
+    if not any(obj.get(k) for k in ("tipo", "endereco", "bairro")):
+        return "no property data in page (see .cache/pages/)"
+    return f"validation: {exc}"
 
 
 @dataclass
@@ -100,6 +110,20 @@ class Orchestrator:
                 await asyncio.sleep(delay)
         return last  # type: ignore[return-value]
 
+    # ---- Diagnostics ----
+
+    def _save_page(self, job: Job, text: str | None, raw_json: str | None) -> None:
+        """Keep what Claude saw for a failed extraction, for inspection. Never raises."""
+        try:
+            folder = Path(self._settings.db_path).parent / ".cache" / "pages"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{job.id}.txt").write_text(
+                f"URL: {job.url}\n\n=== Claude JSON ===\n{raw_json}\n\n=== Page text ===\n{text or ''}",
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            logger.debug("could not save page for job %s: %s", job.id, exc)
+
     # ---- Per-job pipeline ----
 
     async def _process_job(self, job: Job) -> None:
@@ -109,6 +133,12 @@ class Orchestrator:
             page_result = await self._with_retry(
                 lambda: self._scraper.fetch(job.url), MAX_ATTEMPTS
             )
+
+            if page_result.status == "gone":
+                logger.warning("Auction page gone: %s (%s)", job.url, page_result.block_reason)
+                await self._store.record_error(job.id, f"removido: {page_result.block_reason}")
+                await self._store.set_status(job.id, "removido")
+                return
 
             if page_result.status == "blocked":
                 logger.warning("Blocked: %s reason=%s", job.url, page_result.block_reason)
@@ -129,6 +159,8 @@ class Orchestrator:
 
             if ext_result.status == "failed":
                 logger.warning("Extraction failed %s: %s", job.url, ext_result.error)
+                self._save_page(job, page_result.text, ext_result.raw_json)
+                await self._store.record_error(job.id, f"extraction failed: {ext_result.error}")
                 await self._store.set_status(job.id, "revisão")
                 return
 
@@ -137,6 +169,8 @@ class Orchestrator:
                 data = parse_and_validate(ext_result.raw_json)
             except LeilaoValidationError as exc:
                 logger.warning("Validation error %s: %s", job.url, exc)
+                self._save_page(job, page_result.text, ext_result.raw_json)
+                await self._store.record_error(job.id, validation_reason(ext_result.raw_json, exc))
                 await self._store.set_status(job.id, "revisão")
                 return
 
@@ -146,7 +180,9 @@ class Orchestrator:
             # Complement (degrade to blank on any failure — never blocks pipeline)
             await self._store.set_status(job.id, "complementando")
             try:
-                complement = await self._complementer.enrich(data.endereco, data.bairro)
+                complement = await self._complementer.enrich(
+                    data.endereco, data.bairro, data.area_util, data.apartamento
+                )
             except Exception as exc:
                 logger.warning("Complement failed for %s, using blank: %s", job.url, exc)
                 complement = ComplementData()
@@ -155,7 +191,7 @@ class Orchestrator:
             try:
                 async with self._write_lock:
                     result = self._writer.write_imovel(data, complement, job.url)
-                await self._store.set_col_idx(job.id, result.col_idx)
+                await self._store.set_col_idx(job.id, result.col_idx, result.aba)
                 await self._store.set_status(job.id, "gravado")
             except (CellOccupied, StructureMismatch, OSError) as exc:
                 logger.error("Write failed for %s: %s", job.url, exc)
@@ -211,7 +247,10 @@ class Orchestrator:
         batch_items: list[tuple[str, str]] = []
         batch_jobs: list[Job] = []
         for job, pr in scraped:
-            if pr.status == "blocked":
+            if pr.status == "gone":
+                await self._store.record_error(job.id, f"removido: {pr.block_reason}")
+                await self._store.set_status(job.id, "removido")
+            elif pr.status == "blocked":
                 await self._store.record_error(job.id, f"blocked: {pr.block_reason}")
                 await self._store.set_status(job.id, "revisão")
             elif pr.status in ("timeout", "error"):
@@ -235,6 +274,7 @@ class Orchestrator:
 
         # Phase 3: validate + complement + write each result as it arrives
         url_to_job = {j.url: j for j in batch_jobs}
+        url_to_text = dict(batch_items)
         with tqdm(
             total=len(extraction_results), desc="Finalizando (batch)", unit="leilão"
         ) as pbar:
@@ -245,6 +285,7 @@ class Orchestrator:
                     continue
                 try:
                     if ext_result.status == "failed":
+                        self._save_page(job, url_to_text.get(job.url), ext_result.raw_json)
                         await self._store.record_error(job.id, f"extraction failed: {ext_result.error}")
                         await self._store.set_status(job.id, "revisão")
                         continue
@@ -252,7 +293,8 @@ class Orchestrator:
                     try:
                         data = parse_and_validate(ext_result.raw_json)
                     except LeilaoValidationError as exc:
-                        await self._store.record_error(job.id, f"validation: {exc}")
+                        self._save_page(job, url_to_text.get(job.url), ext_result.raw_json)
+                        await self._store.record_error(job.id, validation_reason(ext_result.raw_json, exc))
                         await self._store.set_status(job.id, "revisão")
                         continue
 
@@ -262,7 +304,7 @@ class Orchestrator:
 
                     try:
                         complement = await self._complementer.enrich(
-                            data.endereco, data.bairro
+                            data.endereco, data.bairro, data.area_util, data.apartamento
                         )
                     except Exception:
                         complement = ComplementData()
@@ -270,7 +312,7 @@ class Orchestrator:
                     try:
                         async with self._write_lock:
                             result = self._writer.write_imovel(data, complement, job.url)
-                        await self._store.set_col_idx(job.id, result.col_idx)
+                        await self._store.set_col_idx(job.id, result.col_idx, result.aba)
                         await self._store.set_status(job.id, "gravado")
                     except Exception as exc:
                         await self._store.record_error(job.id, str(exc))
@@ -316,6 +358,7 @@ class Orchestrator:
                 await self._store.close()
 
     async def run_single(self, url: str) -> Job:
+        url = clean_url(url)
         await self._store.enqueue([url])
 
         all_jobs = await self._store.all_jobs()

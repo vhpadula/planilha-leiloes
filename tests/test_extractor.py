@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from config.settings import CLAUDE_MODEL, EXTRACT_TEMPERATURE, load_settings
+from config.settings import CLAUDE_MODEL, EXTRACT_EFFORT, load_settings
 from core.extractor import MAX_PAGE_CHARS, ExtractionResult, Extractor
 
 # ---- Fixtures ----
@@ -34,9 +34,17 @@ def prompt_file(tmp_path: Path) -> Path:
     return p
 
 
+def _content(text: str) -> list:
+    """Like a real response with thinking on: a thinking block first, then the text."""
+    thinking = MagicMock(type="thinking", thinking="")
+    del thinking.text  # a thinking block has no .text
+    return [thinking, MagicMock(type="text", text=text)]
+
+
 def _make_response(text: str):
     resp = MagicMock()
-    resp.content = [MagicMock(text=text)]
+    resp.content = _content(text)
+    resp.stop_reason = "end_turn"
     return resp
 
 
@@ -53,7 +61,7 @@ def _make_succeeded_item(custom_id: str, text: str):
     item.result = MagicMock()
     item.result.type = "succeeded"
     item.result.message = MagicMock()
-    item.result.message.content = [MagicMock(text=text)]
+    item.result.message.content = _content(text)
     return item
 
 
@@ -197,12 +205,22 @@ class TestExtractOne:
         assert settings.anthropic_api_key not in caplog.text
 
     @pytest.mark.asyncio
-    async def test_calls_api_at_temperature_zero(self, extractor, mock_client):
+    async def test_no_sampling_params_and_effort_set(self, extractor, mock_client):
+        # Sonnet 5.5 rejects temperature/top_p/top_k (HTTP 400); depth is set by effort.
         mock_client.messages.create.return_value = _make_response(VALID_JSON)
         await extractor.extract_one("http://example.com", "text")
 
         _, kwargs = mock_client.messages.create.call_args
-        assert kwargs["temperature"] == 0.0
+        assert not {"temperature", "top_p", "top_k"} & set(kwargs)
+        assert kwargs["output_config"] == {"effort": EXTRACT_EFFORT}
+        assert kwargs["max_tokens"] >= 4096  # thinking tokens count against it
+
+    @pytest.mark.asyncio
+    async def test_reads_text_block_after_thinking_block(self, extractor, mock_client):
+        mock_client.messages.create.return_value = _make_response(VALID_JSON)
+        result = await extractor.extract_one("http://example.com", "text")
+        assert result.status == "ok"
+        assert result.raw_json == VALID_JSON
 
     @pytest.mark.asyncio
     async def test_calls_configured_model(self, extractor, mock_client):
@@ -258,6 +276,8 @@ class TestSubmitBatch:
         _, kwargs = mock_client.messages.batches.create.call_args
         req = kwargs["requests"][0]
         assert req["params"]["model"] == CLAUDE_MODEL
+        assert "temperature" not in req["params"]
+        assert req["params"]["output_config"] == {"effort": EXTRACT_EFFORT}
         assert isinstance(req["params"]["messages"], list)
         assert len(req["params"]["messages"]) == 1
 

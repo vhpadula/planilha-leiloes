@@ -7,14 +7,16 @@ Extraia exatamente estes campos:
 - endereco: logradouro e número apenas (sem cidade, sem bairro, sem CEP)
 - apartamento: número do apartamento ou unidade (null se casa/terreno)
 - bairro: nome do bairro (sem cidade)
-- area_util: número da área útil em m² (apenas o número)
+- area_util: área útil em m² (apenas o número). Se não houver área útil, use a área privativa; se não houver, a área construída (nesses casos confianca "media"). NUNCA use área do terreno nem área total/comum. Null se só houver área do terreno (ex.: terreno ou casa sem área construída informada).
 - matricula: número de matrícula do imóvel (null se não mencionado)
 - contribuinte: número do contribuinte/IPTU (null se não mencionado)
-- data_2a_praca: data de abertura da 2ª praça no formato YYYY-MM-DD (sem horário). Extrair mesmo que a data já tenha passado. Null apenas se não aparecer na página.
-- valor_2a_praca: valor da 2ª praça (apenas o número, sem R$ ou pontos de milhar). Extrair mesmo que o leilão já tenha encerrado. Null apenas se não aparecer na página.
+- data_2a_praca: data da 2ª praça / 2º leilão no formato YYYY-MM-DD (sem horário). Quando a praça tiver abertura e fechamento/encerramento (ex.: "2ª Praça Abertura 22/04/2026 Fechamento 18/05/2026"), use a data de FECHAMENTO/ENCERRAMENTO. Se houver só uma praça ("Praça Única", "Leilão Único", "Único Leilão" ou apenas uma data de leilão), use a data dessa praça. Extrair mesmo que a data já tenha passado. Null apenas se não aparecer na página.
+- valor_2a_praca: lance mínimo da mesma praça usada em data_2a_praca (2ª praça, ou a praça única), apenas o número, sem R$ ou pontos de milhar. Extrair mesmo que o leilão já tenha encerrado. Null apenas se não aparecer na página.
 - processo: número do processo judicial (null se extrajudicial)
-- banco: banco leiloador (null se judicial)
+- banco: instituição financeira DONA do imóvel que está vendendo (comitente vendedor / credor fiduciário), ex.: "Itaú Unibanco S.A.", "Banco Bradesco S.A.", "Caixa Econômica Federal", "Banco Inter S.A.". NUNCA é a empresa leiloeira nem o leiloeiro (ex.: "Biasi Leilões", "Frazão Leilões", "Taba Leilões" são leiloeiras, não bancos). Procure em: "Comitente", "Vendedor", "Proprietário", "Credor fiduciário", "alienação fiduciária em favor de", título da página, logotipos listados em [Imagens da página] e no texto do edital. Use o nome como aparece na página. Null se judicial ou se o banco não for identificável.
 - confianca: objeto com a confiança de cada campo ("alta", "media" ou "baixa")
+
+Fontes: o conteúdo abaixo é o texto da página e, ao final, pode trazer [Imagens da página] (logotipos) e [Texto do edital (PDF)]. Se a página e o edital divergirem em datas ou valores, prefira a PÁGINA (o edital pode estar desatualizado, ex.: leilão adiado ou valor revisto). Use o edital para campos que a página não traz (ex.: banco, matrícula, datas ausentes).
 
 Conteúdo da página:
 {PAGE_TEXT}

@@ -272,3 +272,43 @@ class TestConcurrency:
         ])
         scraping = await store.get_by_status("scraping")
         assert len(scraping) == 10
+
+
+class TestCleanUrl:
+    def test_clean_url_strips_wrapped_whitespace(self):
+        from db.state import clean_url
+        wrapped = "https://x.com/sale/detail?id=1&utm_source\n  =Leilao&utm_medium=Lin\n  k"
+        assert clean_url(wrapped) == "https://x.com/sale/detail?id=1&utm_source=Leilao&utm_medium=Link"
+        assert clean_url("  https://x.com/a  ") == "https://x.com/a"
+
+    @pytest.mark.asyncio
+    async def test_enqueue_dedups_wrapped_url(self, store: JobStore):
+        await store.enqueue(["https://x.com/a?b=1"])
+        report = await store.enqueue(["https://x.com/a?b\n  =1", "   "])
+        assert report.added == 0
+        assert len(await store.all_jobs()) == 1
+
+
+@pytest.mark.asyncio
+class TestRequeue:
+    async def _setup(self, store: JobStore):
+        await store.enqueue(["https://a/1", "https://b/2", "https://a/3"])
+        jobs = {j.url: j for j in await store.all_jobs()}
+        await store.record_error(jobs["https://a/1"].id, "navigation timed out")
+        await store.set_status(jobs["https://a/1"].id, "revisão")
+        await store.record_error(jobs["https://b/2"].id, "blocked: captcha")
+        await store.set_status(jobs["https://b/2"].id, "revisão")
+        await store.set_status(jobs["https://a/3"].id, "gravado")
+        return jobs
+
+    async def test_default_requeues_all_revisao(self, store: JobStore):
+        await self._setup(store)
+        assert await store.requeue() == 2
+        st = {j.url: (j.status, j.erro) for j in await store.all_jobs()}
+        assert st["https://a/1"] == ("pendente", None)
+        assert st["https://a/3"][0] == "gravado"
+
+    async def test_filters(self, store: JobStore):
+        await self._setup(store)
+        assert await store.requeue(error_contains="timed") == 1
+        assert await store.requeue(status="gravado", url_contains="a/3") == 1

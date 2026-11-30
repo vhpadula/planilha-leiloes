@@ -58,9 +58,13 @@ FIRST_DATA_COL: int = 4  # column D
 
 # ---- Tunable constants ----
 
-CLAUDE_MODEL: str = "claude-sonnet-4-6"
+CLAUDE_MODEL: str = "claude-sonnet-5-5"
 BATCH_THRESHOLD: int = 10
-EXTRACT_TEMPERATURE: float = 0.0
+# Sonnet 5.5 rejects sampling params (temperature/top_p/top_k) and always thinks
+# adaptively; effort is the depth control (low | medium | high | xhigh | max).
+EXTRACT_EFFORT: str = "medium"
+# Thinking tokens count against max_tokens, so leave room beyond the ~400-token JSON.
+EXTRACT_MAX_TOKENS: int = 16000
 RETRY_BACKOFF_S: tuple[int, ...] = (5, 15, 60)
 MAX_ATTEMPTS: int = 4
 
@@ -75,14 +79,11 @@ LOCALE: str = "pt-BR"
 TIMEZONE_ID: str = "America/Sao_Paulo"
 DELAY_MIN_S: float = 2.5
 DELAY_MAX_S: float = 6.0
-SCRAPE_TIMEOUT_S: int = 30
+SCRAPE_TIMEOUT_S: int = 30   # max wait for the HTML document itself
+LOAD_WAIT_S: int = 10        # then up to this for the "load" event (not required)
+IDLE_WAIT_S: int = 5         # then up to this for network idle (not required; live sites never idle)
+SETTLE_MAX_S: int = 8        # then poll until the page text stops changing
 
-COMPLEMENT_CASCADE: tuple[str, ...] = (
-    "quintoandar",
-    "vivareal",
-    "olx",
-    "prefeitura_sp",
-)
 COMPLEMENT_TIMEOUT_S: int = 15
 LOW_CONFIDENCE_COLOR: str = "FFFF00"
 MAX_CONCURRENCY: int = 3

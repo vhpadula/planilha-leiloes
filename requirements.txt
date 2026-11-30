@@ -7,4 +7,5 @@ aiosqlite
 tqdm
 python-dateutil
 pydantic
+pypdf
 pytest

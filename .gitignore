@@ -7,3 +7,9 @@ __pycache__/
 *.db
 leiloes_backup_*.xlsx
 .DS_Store
+.cache/
+
+# Local/private data — never commit
+browser_profile/
+old_state/
+*.xlsx

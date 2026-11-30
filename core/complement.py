@@ -1,29 +1,50 @@
+"""Market data for an imóvel from QuintoAndar: valor m² (sale), condomínio and IPTU.
+
+QuintoAndar pages are server-rendered Next.js; every page embeds its data as JSON in
+<script id="__NEXT_DATA__">. We read that JSON directly (no LLM needed):
+
+* valor_m2   — median sale price / area of listings on the same street
+               (/comprar/imovel/<rua>-<bairro>-sao-paulo-sp-brasil). If the street has
+               too few listings, falls back to the bairro's apartments.
+* condominio — from a listing in the SAME BUILDING (listing page exposes
+* iptu         condominium.number), scaled to the auctioned unit's area. Left blank
+               when no listing in the building is found: wrong data is worse than none.
+
+Never raises to the orchestrator: any failure degrades to blank fields.
+"""
+import difflib
+import json
 import logging
 import re
+import statistics
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
-from bs4 import BeautifulSoup
-from playwright.async_api import TimeoutError as PlaywrightTimeout
-
-from config.settings import COMPLEMENT_CASCADE, COMPLEMENT_TIMEOUT_S, Settings
-from core.validator import try_parse_json
+from config.settings import COMPLEMENT_TIMEOUT_S, Settings
 
 logger = logging.getLogger(__name__)
 
-COMPLEMENT_PROMPT = (
-    "Analise a listagem de imóveis para aluguel em {BAIRRO}, São Paulo.\n"
-    "Retorne SOMENTE um JSON válido, sem explicações, sem markdown:\n"
-    '{{"valor_m2": <preço médio aluguel por m², número ou null>,'
-    ' "iptu": <IPTU mensal médio em R$, número ou null>,'
-    ' "condominio": <condomínio mensal médio em R$, número ou null>}}\n\n'
-    "Calcule valor_m2 = preço_aluguel / area_m2 quando não fornecido diretamente.\n"
-    "Use os primeiros imóveis listados como referência. Null se não encontrar dados.\n\n"
-    "Conteúdo da página:\n{PAGE_TEXT}"
-)
+QA_BASE = "https://www.quintoandar.com.br"
+MIN_COMPARABLES = 3      # listings needed for a street-level valor_m2
+MAX_DETAIL_PAGES = 6     # listing pages opened looking for the same building
+MIN_AREA_M2 = 12         # ignore listings with missing/absurd area
 
-MAX_COMPLEMENT_CHARS = 8_000
+_HOUSE_TYPES = {"casa", "casacondominio", "sobrado"}
+
+# Street-name abbreviations seen in auction pages → QuintoAndar's spelled-out slugs.
+_ABBREV = {
+    "r": "rua", "av": "avenida", "al": "alameda", "pca": "praca", "pc": "praca",
+    "tv": "travessa", "trav": "travessa", "est": "estrada", "rod": "rodovia",
+    "lgo": "largo", "lg": "largo", "vl": "vila", "jd": "jardim", "pq": "parque",
+    "dr": "doutor", "dra": "doutora", "prof": "professor", "profa": "professora",
+    "eng": "engenheiro", "cel": "coronel", "gal": "general", "gen": "general",
+    "brig": "brigadeiro", "cons": "conselheiro", "des": "desembargador",
+    "min": "ministro", "pres": "presidente", "sen": "senador", "dep": "deputado",
+    "cap": "capitao", "maj": "major", "ten": "tenente", "mal": "marechal",
+    "pe": "padre", "fr": "frei", "s": "sao", "sta": "santa", "sto": "santo",
+    "n": "nossa", "sra": "senhora",
+}
 
 
 @dataclass
@@ -37,267 +58,211 @@ class ComplementData:
 # ---- Pure helpers ----
 
 
-def _normalize_str(s: str) -> str:
-    s = s.lower().strip()
+def _strip_accents(s: str) -> str:
     return "".join(
         c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn"
     )
 
 
-def parse_brl(s: str) -> Optional[float]:
-    if not s or not isinstance(s, str):
-        return None
-    cleaned = re.sub(r"[R$\s]", "", s.strip())
-    if not cleaned or cleaned in ("—", "-", "–"):
-        return None
-    if "," in cleaned:
-        cleaned = cleaned.replace(".", "").replace(",", ".")
-    else:
-        cleaned = cleaned.replace(".", "")
+def normalize(s: str) -> str:
+    """lowercase, no accents, abbreviations expanded, single spaces."""
+    tokens = re.split(r"[^a-z0-9]+", _strip_accents(s.lower()))
+    return " ".join(_ABBREV.get(t, t) for t in tokens if t)
+
+
+def slugify(s: str) -> str:
+    return normalize(s).replace(" ", "-")
+
+
+def split_endereco(endereco: str) -> tuple[str, Optional[int]]:
+    """'Alameda Barão de Limeira, 1.250' -> ('Alameda Barão de Limeira', 1250).
+
+    Takes the first address when several are given ('A, 1 / B, 2'), and the first
+    number when several are given ('Rua X, 637, 647 e 657').
+    """
+    first = endereco.split("/")[0].strip()
+    m = re.match(r"^(.*?)[,\s]+(?:n[º°o.]*\s*)?(\d[\d.]*)\b", first, re.IGNORECASE)
+    if not m:
+        return first.rstrip(", "), None
+    street = m.group(1).strip().rstrip(",")
     try:
-        return float(cleaned)
+        number = int(m.group(2).replace(".", ""))
     except ValueError:
-        return None
+        number = None
+    return street, number
 
 
-def _safe_float(v: object) -> Optional[float]:
-    if v is None:
+def extract_next_data(html: str) -> Optional[dict]:
+    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+    if not m:
         return None
     try:
-        return float(v)  # type: ignore[arg-type]
-    except (ValueError, TypeError):
+        return json.loads(m.group(1))
+    except json.JSONDecodeError:
         return None
 
 
-def _clean_page(html: str) -> str:
-    soup = BeautifulSoup(html, "html.parser")
-    for tag in soup(["script", "style", "nav", "footer", "head"]):
-        tag.decompose()
-    return re.sub(r"\s+", " ", soup.get_text(separator=" ")).strip()
-
-
-def _make_result(
-    source: str,
-    valor_m2: Optional[float],
-    iptu: Optional[float],
-    condominio: Optional[float],
-) -> Optional["ComplementData"]:
-    sources: dict[str, str] = {}
-    data = ComplementData()
-    if valor_m2 is not None:
-        data.valor_m2 = valor_m2
-        sources["valor_m2"] = source
-    if iptu is not None:
-        data.iptu = iptu
-        sources["iptu"] = source
-    if condominio is not None:
-        data.condominio = condominio
-        sources["condominio"] = source
-    data.sources = sources
-    return data if sources else None
-
-
-async def _claude_extract(
-    client, bairro: str, text: str, source: str
-) -> Optional[ComplementData]:
-    prompt = COMPLEMENT_PROMPT.format(BAIRRO=bairro, PAGE_TEXT=text[:MAX_COMPLEMENT_CHARS])
+def _initial_state(data: Optional[dict]) -> dict:
     try:
-        response = await client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=200,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        raw = response.content[0].text
-        obj = try_parse_json(raw)
-        if not isinstance(obj, dict):
-            return None
-        return _make_result(
-            source,
-            _safe_float(obj.get("valor_m2")),
-            _safe_float(obj.get("iptu")),
-            _safe_float(obj.get("condominio")),
-        )
-    except Exception as exc:
-        logger.debug("Claude complement extract failed (%s): %s", source, exc)
+        return data["props"]["pageProps"]["initialState"] or {}
+    except (KeyError, TypeError):
+        return {}
+
+
+def listings_from_search(data: Optional[dict]) -> list[dict]:
+    """House objects embedded in a /comprar/imovel/... search page."""
+    houses = _initial_state(data).get("houses") or {}
+    if not isinstance(houses, dict):
+        return []
+    return [h for h in houses.values() if isinstance(h, dict) and "salePrice" in h]
+
+
+def house_info(data: Optional[dict]) -> dict:
+    """houseInfo of a /imovel/<id>/comprar listing page."""
+    return (_initial_state(data).get("house") or {}).get("houseInfo") or {}
+
+
+def price_per_m2(listings: list[dict], *, exclude_houses: bool) -> list[float]:
+    out = []
+    for h in listings:
+        price, area = h.get("salePrice") or 0, h.get("area") or 0
+        if price <= 0 or area < MIN_AREA_M2:
+            continue
+        if exclude_houses and str(h.get("type", "")).lower() in _HOUSE_TYPES:
+            continue
+        out.append(price / area)
+    return out
+
+
+def _street_of(h: dict) -> str:
+    addr = h.get("address")
+    if isinstance(addr, dict):
+        return addr.get("address") or addr.get("street") or ""
+    return str(addr or "")
+
+
+def same_name(a: str, b: str, threshold: float = 0.85) -> bool:
+    """Street/bairro names match despite spelling variants (Luiz/Luís, Havai/Havaí, R./Rua)."""
+    na, nb = normalize(a), normalize(b)
+    if not na or not nb:
+        return False
+    return na == nb or difflib.SequenceMatcher(None, na, nb).ratio() >= threshold
+
+
+def _num(v: Any) -> Optional[float]:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
         return None
+    return f
 
 
-# ---- Source adapters ----
+def _iptu_value(info: dict) -> Optional[float]:
+    v = _num(info.get("iptu"))
+    if v and v > 0:
+        return v
+    if str(info.get("iptuType", "")).lower() == "isento":
+        return 0.0
+    return None  # 0 with "NaoExiste"/unknown means "not informed", not "zero"
 
 
-class QuintoAndarAdapter:
-    name = "quintoandar"
-
-    def __init__(self, client=None) -> None:
-        self._client = client
-
-    async def search(self, page, endereco: str, bairro: str) -> Optional[ComplementData]:
-        if page is None or self._client is None:
-            return None
-        bairro_slug = re.sub(r"\s+", "-", _normalize_str(bairro))
-        url = f"https://www.quintoandar.com.br/alugar/imovel/{bairro_slug}-sao-paulo-sp-brasil/"
-        try:
-            await page.goto(url, timeout=COMPLEMENT_TIMEOUT_S * 1000, wait_until="networkidle")
-            html = await page.content()
-        except Exception:
-            return None
-        text = _clean_page(html)
-        if len(text) < 300:
-            return None
-        return await _claude_extract(self._client, bairro, text, self.name)
-
-
-class VivaRealAdapter:
-    name = "vivareal"
-
-    def __init__(self, client=None) -> None:
-        self._client = client
-
-    async def search(self, page, endereco: str, bairro: str) -> Optional[ComplementData]:
-        if page is None or self._client is None:
-            return None
-        bairro_slug = re.sub(r"\s+", "-", _normalize_str(bairro))
-        url = f"https://www.vivareal.com.br/aluguel/sp/sao-paulo/{bairro_slug}/"
-        try:
-            await page.goto(url, timeout=COMPLEMENT_TIMEOUT_S * 1000, wait_until="networkidle")
-            html = await page.content()
-        except Exception:
-            return None
-        text = _clean_page(html)
-        if len(text) < 300:
-            return None
-        return await _claude_extract(self._client, bairro, text, self.name)
-
-
-class OLXAdapter:
-    name = "olx"
-
-    def __init__(self, client=None) -> None:
-        self._client = client
-
-    async def search(self, page, endereco: str, bairro: str) -> Optional[ComplementData]:
-        if page is None or self._client is None:
-            return None
-        bairro_slug = re.sub(r"\s+", "-", _normalize_str(bairro))
-        url = f"https://www.olx.com.br/imoveis/aluguel/{bairro_slug}/"
-        try:
-            await page.goto(url, timeout=COMPLEMENT_TIMEOUT_S * 1000, wait_until="networkidle")
-            html = await page.content()
-        except Exception:
-            return None
-        text = _clean_page(html)
-        if len(text) < 300:
-            return None
-        return await _claude_extract(self._client, bairro, text, self.name)
-
-
-class PrefeituraSpAdapter:
-    name = "prefeitura_sp"
-
-    async def search(self, page, endereco: str, bairro: str) -> Optional[ComplementData]:
-        if page is None:
-            return None
-        encoded = re.sub(r"\s+", "+", endereco.strip())
-        url = f"https://www.prefeitura.sp.gov.br/cidade/secretarias/financas/servicos/iptu/?q={encoded}"
-        try:
-            await page.goto(url, timeout=COMPLEMENT_TIMEOUT_S * 1000, wait_until="domcontentloaded")
-            html = await page.content()
-        except Exception:
-            return None
-        soup = BeautifulSoup(html, "html.parser")
-        iptu_el = soup.find(class_="valor-iptu")
-        if not iptu_el:
-            return None
-        annual = parse_brl(iptu_el.get_text(strip=True))
-        if annual is None:
-            return None
-        monthly_iptu = round(annual / 12, 2)
-        return ComplementData(iptu=monthly_iptu, sources={"iptu": self.name})
-
-
-_ALL_FIELDS: frozenset[str] = frozenset({"valor_m2", "iptu", "condominio"})
-_PREFEITURA_FIELDS: frozenset[str] = frozenset({"iptu"})
+# ---- Complementer ----
 
 
 class Complementer:
-    def __init__(
-        self,
-        settings: Settings,
-        browser_context=None,
-        client=None,
-        adapters: Optional[dict] = None,
-    ) -> None:
+    def __init__(self, settings: Settings, browser_context=None) -> None:
         self._settings = settings
         self._context = browser_context
-
-        if client is None:
-            import anthropic
-            client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key)
-        self._client = client
-
-        if adapters is not None:
-            self._adapters = adapters
-        else:
-            self._adapters: dict = {
-                "quintoandar": QuintoAndarAdapter(client),
-                "vivareal": VivaRealAdapter(client),
-                "olx": OLXAdapter(client),
-                "prefeitura_sp": PrefeituraSpAdapter(),
-            }
 
     def set_context(self, context) -> None:
         self._context = context
 
-    async def enrich(self, endereco: str, bairro: str) -> ComplementData:
-        """Walk the cascade; fill fields per-source; degrade unfound to 'busca manual'."""
-        result = ComplementData()
-        filled: set[str] = set()
+    async def _fetch_next_data(self, page, url: str) -> Optional[dict]:
+        try:
+            await page.goto(url, timeout=COMPLEMENT_TIMEOUT_S * 1000, wait_until="domcontentloaded")
+            return extract_next_data(await page.content())
+        except Exception as exc:
+            logger.debug("QuintoAndar fetch failed %s: %s", url, exc)
+            return None
 
+    async def enrich(
+        self,
+        endereco: str,
+        bairro: str,
+        area_util: Optional[float] = None,
+        apartamento: Optional[str] = None,
+    ) -> ComplementData:
+        """Best effort; never raises. Unfound fields stay None (source 'busca manual')."""
+        result = ComplementData()
         page = None
         try:
-            if self._context is not None:
-                try:
-                    page = await self._context.new_page()
-                except Exception:
-                    pass
-
-            for source_name in COMPLEMENT_CASCADE:
-                if filled >= _ALL_FIELDS:
-                    break
-
-                adapter = self._adapters.get(source_name)
-                if adapter is None:
-                    continue
-
-                available_fields = (
-                    _PREFEITURA_FIELDS if source_name == "prefeitura_sp" else _ALL_FIELDS
-                )
-                if not (available_fields - filled):
-                    continue
-
-                try:
-                    candidate = await adapter.search(page, endereco, bairro)
-                except Exception:
-                    candidate = None
-
-                if candidate is None:
-                    continue
-
-                for f in available_fields - filled:
-                    val = getattr(candidate, f, None)
-                    if val is not None:
-                        setattr(result, f, val)
-                        result.sources[f] = source_name
-                        filled.add(f)
-
+            if self._context is None or not endereco or not bairro:
+                return result
+            page = await self._context.new_page()
+            await self._enrich(page, result, endereco, bairro, area_util, apartamento)
+        except Exception as exc:
+            logger.warning("Complement failed for %r: %s", endereco, exc)
         finally:
             if page is not None:
                 try:
                     await page.close()
                 except Exception:
                     pass
-
-        for f in _ALL_FIELDS - filled:
-            result.sources[f] = "busca manual"
-
+            for f in ("valor_m2", "iptu", "condominio"):
+                result.sources.setdefault(f, "busca manual")
         return result
+
+    async def _enrich(self, page, result, endereco, bairro, area_util, apartamento) -> None:
+        street, number = split_endereco(endereco)
+        exclude_houses = bool(apartamento)
+        bairro_slug = slugify(bairro)
+
+        # 1. Same-street listings (only keep ones really on this street).
+        url = f"{QA_BASE}/comprar/imovel/{slugify(street)}-{bairro_slug}-sao-paulo-sp-brasil"
+        street_listings = [
+            h for h in listings_from_search(await self._fetch_next_data(page, url))
+            if same_name(_street_of(h), street)
+        ]
+        logger.debug("QA street %s: %d listings on %r", url, len(street_listings), street)
+        ppm = price_per_m2(street_listings, exclude_houses=exclude_houses)
+        if len(ppm) >= MIN_COMPARABLES:
+            result.valor_m2 = round(statistics.median(ppm), 2)
+            result.sources["valor_m2"] = f"quintoandar rua ({len(ppm)} anúncios)"
+        else:
+            # 2. Fallback: the bairro's apartments (or all types for a house).
+            suffix = "/apartamento" if exclude_houses else ""
+            url_b = f"{QA_BASE}/comprar/imovel/{bairro_slug}-sao-paulo-sp-brasil{suffix}"
+            listings = [
+                h for h in listings_from_search(await self._fetch_next_data(page, url_b))
+                if same_name(str(h.get("neighbourhood", "")), bairro)
+            ]
+            logger.debug("QA bairro %s: %d listings in %r", url_b, len(listings), bairro)
+            ppm_b = price_per_m2(listings, exclude_houses=exclude_houses)
+            if len(ppm_b) >= MIN_COMPARABLES:
+                result.valor_m2 = round(statistics.median(ppm_b), 2)
+                result.sources["valor_m2"] = f"quintoandar bairro ({len(ppm_b)} anúncios)"
+
+        # 3. Same building → condomínio and IPTU.
+        if number is None or not street_listings:
+            return
+        candidates = sorted(
+            street_listings,
+            key=lambda h: abs((h.get("area") or 0) - (area_util or 0)) if area_util else 0,
+        )[:MAX_DETAIL_PAGES]
+        for h in candidates:
+            info = house_info(await self._fetch_next_data(page, f"{QA_BASE}/imovel/{h.get('id')}/comprar"))
+            condo_bldg = info.get("condominium") or {}
+            if _num(condo_bldg.get("number")) != number:
+                continue
+            l_area = _num(info.get("area")) or _num(h.get("area"))
+            scale = (area_util / l_area) if area_util and l_area else 1.0
+            condo = _num(info.get("condoPrice"))
+            iptu = _iptu_value(info)
+            src = f"quintoandar prédio (anúncio {h.get('id')}, {l_area:g} m²)" if l_area else "quintoandar prédio"
+            if condo:
+                result.condominio = round(condo * scale, 2)
+                result.sources["condominio"] = src
+            if iptu is not None:
+                result.iptu = round(iptu * scale, 2)
+                result.sources["iptu"] = src
+            return
