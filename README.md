@@ -79,8 +79,10 @@ User guide (Portuguese): [`docs/Guia_do_usuario.md`](docs/Guia_do_usuario.md).
 python leiloes_app.py      # run it from source
 ```
 
-- **Windows `.exe`**: built by GitHub Actions (`Build Windows app`, run it from the Actions tab
-  or push a `v*` tag). Download `PreencherLeiloes.exe` from the run's artifacts (or the release).
+- **Windows `.exe`**: built by GitHub Actions (`Build Windows app`). Every merge to `main`
+  publishes a GitHub Release `v1.0.<run>` with `PreencherLeiloes.exe` (latest:
+  Releases → Latest); PRs only upload it as a run artifact for testing. The version shows
+  in the window title.
 - Needs Google Chrome installed. The API key is asked once and stored, with the app's own
   Chrome profile, logs and per-run databases, in `%APPDATA%\PlanilhaLeiloes\`
   (`~/.config/PlanilhaLeiloes/` on Linux).

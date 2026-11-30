@@ -24,6 +24,7 @@ from app.runner import (
     processar,
     verificar_chave,
 )
+from app._version import VERSAO
 from core.orchestrator import Progress
 
 TITULO = "Preencher Planilha de Leilões"
@@ -130,7 +131,7 @@ class DialogoChave(tk.Toplevel):
 class App(tk.Tk):
     def __init__(self, arquivo_registro: Path) -> None:
         super().__init__()
-        self.title(TITULO)
+        self.title(f"{TITULO} — versão {VERSAO}")
         self.minsize(720, 560)
         self.arquivo_registro = arquivo_registro
         self.cfg = carregar_config()
