@@ -37,10 +37,14 @@ jobs:
         run: echo "VERSAO = \"$VERSION\"" > app/_version.py
       - name: Build .exe
         run: pyinstaller --noconfirm leiloes_app.spec
+      - name: Build user guide PDF
+        run: python scripts/build_guide_pdf.py dist/Guia_do_usuario.pdf
       - uses: actions/upload-artifact@v4
         with:
           name: PreencherLeiloes
-          path: dist/PreencherLeiloes.exe
+          path: |
+            dist/PreencherLeiloes.exe
+            dist/Guia_do_usuario.pdf
       - name: Publish release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
@@ -50,4 +54,6 @@ jobs:
           name: Versão ${{ env.VERSION }}
           generate_release_notes: true
           make_latest: true
-          files: dist/PreencherLeiloes.exe
+          files: |
+            dist/PreencherLeiloes.exe
+            dist/Guia_do_usuario.pdf
