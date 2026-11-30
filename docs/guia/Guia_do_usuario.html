@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Preencher Planilha de Leilões — Guia do usuário</title>
+<style>
+  @page { size: A4; margin: 18mm 18mm 20mm; }
+  :root {
+    --ink: #1d2430; --muted: #5b6474; --line: #dfe3ea;
+    --accent: #1f5fae; --accent-bg: #eef4fc;
+    --warn: #8a5a00; --warn-bg: #fff6e0;
+    --ok: #1b7f2a; --bad: #b00020; --grey: #777;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; color: var(--ink); background: #fff;
+    font: 10.5pt/1.5 "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  }
+  header { border-bottom: 3px solid var(--accent); padding-bottom: 10px; margin-bottom: 18px; }
+  header .kicker { color: var(--accent); font-weight: 600; letter-spacing: .04em;
+                   text-transform: uppercase; font-size: 8.5pt; }
+  h1 { font-size: 21pt; margin: 2px 0 4px; line-height: 1.2; }
+  header p { margin: 0; color: var(--muted); }
+  h2 { font-size: 13.5pt; color: var(--accent); margin: 22px 0 8px;
+       display: flex; align-items: center; gap: 10px; break-after: avoid; }
+  h2 .n { display: inline-flex; width: 24px; height: 24px; border-radius: 50%;
+          background: var(--accent); color: #fff; font-size: 10.5pt;
+          align-items: center; justify-content: center; flex: none; }
+  h3 { font-size: 11pt; margin: 14px 0 4px; break-after: avoid; }
+  section { }
+  p { margin: 6px 0; }
+  ol.steps { list-style: none; counter-reset: s; padding: 0; margin: 8px 0; }
+  ol.steps > li { counter-increment: s; position: relative; padding: 6px 0 6px 34px;
+                  border-bottom: 1px solid var(--line); break-inside: avoid; }
+  ol.steps > li:last-child { border-bottom: 0; }
+  ol.steps > li::before { content: counter(s); position: absolute; left: 0; top: 6px;
+    width: 22px; height: 22px; border-radius: 6px; background: var(--accent-bg);
+    color: var(--accent); font-weight: 700; font-size: 9.5pt; text-align: center; line-height: 22px; }
+  ul { margin: 6px 0; padding-left: 20px; }
+  li { margin: 2px 0; }
+  .btn { display: inline-block; border: 1px solid #b9c2cf; border-radius: 4px; background: #f4f6f9;
+         padding: 0 6px; font-weight: 600; font-size: 9.5pt; white-space: nowrap; }
+  code { font: 9.5pt Consolas, "Courier New", monospace; background: #f1f3f6;
+         padding: 1px 4px; border-radius: 3px; }
+  .note, .warn { border-radius: 6px; padding: 9px 12px; margin: 10px 0; break-inside: avoid; }
+  .note { background: var(--accent-bg); border-left: 4px solid var(--accent); }
+  .warn { background: var(--warn-bg); border-left: 4px solid #e0a100; color: #4a3500; }
+  .note b:first-child, .warn b:first-child { display: block; margin-bottom: 2px; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; break-inside: avoid; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 9pt; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+  .yellow { background: #ffff00; border: 1px solid #c9c900; padding: 0 5px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; break-inside: avoid; }
+  .card h3 { margin-top: 0; }
+  .pb { break-before: page; }
+  footer { margin-top: 22px; padding-top: 8px; border-top: 1px solid var(--line);
+           color: var(--muted); font-size: 8.5pt; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="kicker">Guia do usuário</div>
+  <h1>Preencher Planilha de Leilões</h1>
+  <p>Preenche automaticamente a planilha de leilões a partir dos links dos sites — endereço, área,
+     matrícula, datas e valores da 2ª praça, banco, valor do m², IPTU e condomínio.</p>
+</header>
+
+<section>
+  <h2><span class="n">1</span>O que você precisa</h2>
+  <ul>
+    <li>Um computador com <b>Windows</b> e acesso à internet.</li>
+    <li>O <b>Google Chrome</b> instalado (baixe em <code>google.com/chrome</code>).</li>
+    <li>O arquivo do programa: <b>PreencherLeiloes.exe</b>.</li>
+    <li>Uma <b>chave da API</b> da Anthropic (Claude) — veja como obter na seção 2.</li>
+  </ul>
+</section>
+
+<section>
+  <h2><span class="n">2</span>Como obter a chave da API</h2>
+  <p>O programa usa a inteligência artificial <b>Claude</b>, da empresa Anthropic, para ler as páginas
+     dos leilões. A chave da API é uma espécie de senha que permite ao programa usar o Claude,
+     cobrando na sua conta.</p>
+  <div class="note"><b>Já recebeu uma chave pronta?</b>Se alguém já te passou uma chave (um texto que começa
+    com <code>sk-ant-</code>), pule para a seção 3.</div>
+
+  <h3>Criar a conta e colocar créditos</h3>
+  <ol class="steps">
+    <li>Abra o site <b><code>platform.claude.com</code></b> no Chrome e clique para criar uma conta
+        (pode entrar com sua conta Google ou com seu e-mail).</li>
+    <li>Siga as telas de cadastro (nome, e-mail de confirmação etc.).</li>
+    <li>No menu, abra <b>Billing</b> (cobrança), cadastre um cartão de crédito e compre créditos.
+        O uso é pré-pago: o programa só gasta o crédito que você colocar.</li>
+  </ol>
+  <div class="note"><b>Quanto custa?</b>Cada leilão custa poucos centavos de dólar. Um crédito de
+    US$ 5 costuma ser suficiente para algumas dezenas de leilões. Você acompanha o gasto no próprio site,
+    em <b>Usage</b> (uso).</div>
+
+  <h3>Criar a chave</h3>
+  <ol class="steps">
+    <li>Ainda em <code>platform.claude.com</code>, abra a página <b>API keys</b>
+        (endereço direto: <code>platform.claude.com/settings/keys</code>).</li>
+    <li>Clique em <span class="btn">Create key</span>.</li>
+    <li>Dê um nome à chave, por exemplo <i>Planilha de leilões</i>. Se pedir uma data de expiração,
+        escolha a mais longa (ou “sem expiração”) para o programa não parar de funcionar.</li>
+    <li>Confirme. O site mostra a chave — um texto longo que começa com <code>sk-ant-</code>.
+        Clique para <b>copiar</b>.</li>
+  </ol>
+  <div class="warn"><b>Atenção: a chave aparece uma única vez.</b>Cole-a no programa logo em seguida
+    (seção 3). Se perder, não tem problema: crie uma chave nova da mesma forma.
+    Não compartilhe a chave — quem tiver ela pode gastar seus créditos.</div>
+</section>
+
+<section>
+  <h2><span class="n">3</span>Primeira vez que abrir o programa</h2>
+  <ol class="steps">
+    <li>Salve o <b>PreencherLeiloes.exe</b> onde preferir (por exemplo, na Área de Trabalho)
+        e dê dois cliques nele. Ele leva alguns segundos para abrir — é normal.</li>
+    <li>Se o Windows mostrar <i>“O Windows protegeu o computador”</i>, clique em
+        <b>Mais informações</b> e depois em <span class="btn">Executar assim mesmo</span>.
+        Isso só acontece na primeira vez.</li>
+    <li>O programa pede a chave da API: cole a chave (Ctrl+V) e clique em <span class="btn">Salvar</span>.
+        Ele confere se a chave funciona e guarda no computador — não será pedida de novo.</li>
+  </ol>
+  <p>Para trocar a chave depois, use o botão <span class="btn">Chave da API…</span> no canto superior direito.</p>
+</section>
+
+<section>
+  <h2><span class="n">4</span>Preenchendo a planilha</h2>
+  <ol class="steps">
+    <li><b>Planilha</b> → <span class="btn">Escolher…</span>: escolha a planilha (.xlsx) com os links
+        dos leilões na linha do Endereço. O programa mostra quantos leilões ainda precisam ser preenchidos.</li>
+    <li><b>Salvar em</b> → <span class="btn">Escolher…</span>: escolha a pasta onde a planilha
+        preenchida será salva.</li>
+    <li>Clique em <span class="btn">Iniciar</span>.</li>
+  </ol>
+  <div class="warn"><b>Uma janela do Chrome vai abrir sozinha.</b>Ela visita os sites dos leilões.
+    Não feche nem mexa nela. Se aparecer <i>“Confirme que você é humano”</i>, é só clicar na caixa.</div>
+  <p>A barra mostra o andamento (<i>Leilão 3 de 20…</i>) e a lista mostra o resultado de cada leilão.
+     Ao final aparece o aviso <b>Concluído</b> e o botão <span class="btn">Abrir planilha preenchida</span>.</p>
+</section>
+
+<section>
+  <h2><span class="n">5</span>Entendendo o resultado</h2>
+  <table>
+    <tr><th style="width:42%">Na lista aparece</th><th>O que significa</th></tr>
+    <tr><td><span class="dot" style="background:var(--ok)"></span><b style="color:var(--ok)">Preenchido</b></td>
+        <td>Tudo certo: os dados foram gravados na planilha.</td></tr>
+    <tr><td><span class="dot" style="background:var(--grey)"></span><b style="color:var(--grey)">Leilão encerrado ou retirado do site</b></td>
+        <td>O anúncio não existe mais. Nada a fazer.</td></tr>
+    <tr><td><span class="dot" style="background:var(--bad)"></span><b style="color:var(--bad)">Em vermelho</b></td>
+        <td>Precisa conferir à mão (o site bloqueou o acesso, não respondeu ou não tinha os dados).
+            Clique duas vezes na linha para abrir o site.</td></tr>
+  </table>
+  <div class="cols">
+    <div class="card">
+      <h3>Sua planilha está segura</h3>
+      <ul>
+        <li>A planilha original <b>não é alterada</b>: a preenchida é uma cópia, com a data no nome.</li>
+        <li>Só células <b>vazias</b> são preenchidas — o que você digitou à mão nunca é apagado.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Células amarelas</h3>
+      <p><span class="yellow">Amarelo</span> indica que o dado foi lido com pouca certeza.
+         Vale conferir no site do leilão.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">6</span>Dicas</h2>
+  <ul>
+    <li><b>Continuar de onde parou:</b> rode de novo usando a <b>planilha preenchida</b>. Leilões que
+        já têm o Bairro preenchido são pulados — só os que faltam são processados (e cobrados).</li>
+    <li><b>Parar:</b> o botão <span class="btn">Parar</span> interrompe com segurança; o que já foi
+        preenchido fica salvo.</li>
+    <li><b>Erro ao salvar:</b> feche a planilha no Excel e tente de novo.</li>
+    <li><b>“Sem créditos” ou “Chave inválida”:</b> coloque créditos ou crie uma chave nova em
+        <code>platform.claude.com</code> e troque no botão <span class="btn">Chave da API…</span>.</li>
+    <li><b>Versão:</b> o número da versão aparece no título da janela.</li>
+  </ul>
+</section>
+
+<footer>Preencher Planilha de Leilões — guia do usuário.</footer>
+</body>
+</html>

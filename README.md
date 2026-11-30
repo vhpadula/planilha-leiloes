@@ -73,7 +73,8 @@ When an extraction fails, what Claude saw is saved to `.cache/pages/<job id>.txt
 A window in Portuguese: pick the spreadsheet, pick the output folder, click **Iniciar**.
 It fills a **copy** saved in that folder (the original is never changed), processes only
 links whose column has no bairro yet, shows per-auction progress, and can be stopped safely.
-User guide (Portuguese): [`docs/Guia_do_usuario.md`](docs/Guia_do_usuario.md).
+User guide (Portuguese): [`docs/guia/Guia_do_usuario.html`](docs/guia/Guia_do_usuario.html),
+rendered to PDF by `python scripts/build_guide_pdf.py` (also attached to every release).
 
 ```bash
 python leiloes_app.py      # run it from source
