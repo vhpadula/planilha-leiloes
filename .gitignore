@@ -13,3 +13,5 @@ leiloes_backup_*.xlsx
 browser_profile/
 old_state/
 *.xlsx
+build/
+dist/

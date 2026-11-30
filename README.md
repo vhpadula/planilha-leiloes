@@ -68,6 +68,28 @@ When an extraction fails, what Claude saw is saved to `.cache/pages/<job id>.txt
 
 ---
 
+## Desktop app (for non-technical users)
+
+A window in Portuguese: pick the spreadsheet, pick the output folder, click **Iniciar**.
+It fills a **copy** saved in that folder (the original is never changed), processes only
+links whose column has no bairro yet, shows per-auction progress, and can be stopped safely.
+User guide (Portuguese): [`docs/Guia_do_usuario.md`](docs/Guia_do_usuario.md).
+
+```bash
+python leiloes_app.py      # run it from source
+```
+
+- **Windows `.exe`**: built by GitHub Actions (`Build Windows app`). Every merge to `main`
+  publishes a GitHub Release `v1.0.<run>` with `PreencherLeiloes.exe` (latest:
+  Releases → Latest); PRs only upload it as a run artifact for testing. The version shows
+  in the window title.
+- Needs Google Chrome installed. The API key is asked once and stored, with the app's own
+  Chrome profile, logs and per-run databases, in `%APPDATA%\PlanilhaLeiloes\`
+  (`~/.config/PlanilhaLeiloes/` on Linux).
+- Uses the regular (non-batch) API so progress is visible per auction.
+
+---
+
 ## Maintenance scripts
 
 All of them **dry-run by default** (print what they would change); add `--apply` to write.
